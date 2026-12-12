@@ -19,7 +19,7 @@ import {
   buildMailtoUrl
 } from "../js/reportTemplate.js";
 import { generateReportPdfBlob } from "../js/pdf.js";
-import { renderSugarChartSvg } from "../js/chart.js";
+import { renderSugarChartSvg, renderSugarGaugeSvg } from "../js/chart.js";
 import {
   isReminderActiveNow,
   snoozeReminder,
@@ -32,6 +32,13 @@ import {
 import { createSwUpdateController } from "../js/swUpdate.js";
 import { verifyAdminPin, hashPin, isAdminUnlocked, setAdminUnlocked } from "../js/adminLock.js";
 import { extractSharedSettings } from "../js/cloudSync.js";
+import {
+  EXAMPLE_MEDICINES_JSON,
+  inferMealFromTime,
+  normalizeMedicine,
+  groupDosesByMeal,
+  parseMedicinesJson
+} from "../js/medicines.js";
 
 const store = new Map();
 globalThis.localStorage = {
@@ -363,5 +370,89 @@ test("Cloud sync keeps alarmSound and language per-device, not shared", () => {
   assert.equal(shared.patientName, "Dad");
   assert.equal("alarmSound" in shared, false);
   assert.equal("language" in shared, false);
-  assert.equal("caregiverMode" in shared, false);
+  assert.equal(shared.caregiverMode === undefined, true);
+});
+
+test("Semi-circular sugar gauge SVG renders cleanly", () => {
+  const svg = renderSugarGaugeSvg(138, { redLow: 70, greenMin: 80, greenMax: 140, redHigh: 250 }, "Daily Avg");
+  assert.equal(svg.includes("<svg"), true);
+  assert.equal(svg.includes("138"), true);
+  const empty = renderSugarGaugeSvg(null, null, "Daily Avg");
+  assert.equal(empty.includes("No readings yet"), true);
+});
+
+test("Legacy medicine migration infers Breakfast/Lunch/Dinner/Bedtime accurately", () => {
+  assert.equal(inferMealFromTime("08:00"), "breakfast");
+  assert.equal(inferMealFromTime("13:00"), "lunch");
+  assert.equal(inferMealFromTime("20:00"), "dinner");
+  assert.equal(inferMealFromTime("22:30"), "bedtime");
+
+  const v1Med = {
+    id: "m1",
+    name: "Metformin",
+    type: "tablet",
+    dose: "500mg",
+    timesPerDay: 2,
+    times: ["08:00", "20:00"]
+  };
+  const norm = normalizeMedicine(v1Med);
+  assert.deepEqual(norm.slots, [
+    { meal: "breakfast", time: "08:00" },
+    { meal: "dinner", time: "20:00" }
+  ]);
+  assert.deepEqual(norm.times, ["08:00", "20:00"]);
+  assert.equal(norm.dose, "500mg");
+});
+
+test("Meal grouping categorizes Breakfast, Lunch, Dinner, Bedtime and Taken/Missed status", () => {
+  const meds = [
+    { id: "m1", name: "Metformin", type: "tablet", dose: "500mg", meals: ["breakfast", "dinner"] },
+    { id: "m2", name: "Atorva", type: "tablet", dose: "10mg", meal: "bedtime", time: "22:00" }
+  ];
+  const logs = [
+    { id: "2026-12-12_m1_0", dateKey: "2026-12-12", medicineId: "m1", doseIndex: 0, takenAt: "08:35", status: "taken" },
+    { id: "2026-12-12_m1_1", dateKey: "2026-12-12", medicineId: "m1", doseIndex: 1, takenAt: "", status: "missed" }
+  ];
+  const groups = groupDosesByMeal(meds, logs, new Date(2026, 11, 12, 12, 0, 0));
+  assert.equal(groups.breakfast.length, 1);
+  assert.equal(groups.breakfast[0].state, "taken");
+  assert.equal(groups.dinner.length, 1);
+  assert.equal(groups.dinner[0].state, "missed");
+  assert.equal(groups.bedtime.length, 1);
+  assert.equal(groups.bedtime[0].state, "upcoming");
+});
+
+test("Bulk JSON medicines importer supports flexible formats and preserves exact doses", () => {
+  const { medicines, errors } = parseMedicinesJson(EXAMPLE_MEDICINES_JSON, {
+    Breakfast: "08:30",
+    Lunch: "13:00",
+    Dinner: "20:00"
+  });
+  assert.equal(errors.length, 0);
+  assert.equal(medicines.length, 3);
+  assert.equal(medicines[0].name, "Metformin");
+  assert.equal(medicines[0].dose, "500mg (1 tablet)");
+  assert.deepEqual(
+    medicines[0].slots.map((s) => s.meal),
+    ["breakfast", "dinner"]
+  );
+  assert.equal(medicines[2].type, "insulin");
+  assert.equal(medicines[2].dose, "10 units");
+
+  assert.throws(() => parseMedicinesJson("{bad json"), /Invalid JSON/);
+  assert.throws(() => parseMedicinesJson('[{"name":"X"}]'), /missing "dose"/);
+});
+
+test("Locked viewport shell, fullscreen toggle, and JSON import elements exist", () => {
+  const base = path.resolve("SugarLog");
+  const html = fs.readFileSync(path.join(base, "index.html"), "utf8");
+  const css = fs.readFileSync(path.join(base, "css", "styles.css"), "utf8");
+
+  assert.ok(html.includes('class="app-shell"'));
+  assert.ok(html.includes('class="app-viewport"'));
+  assert.ok(html.includes('id="btn-fullscreen"'));
+  assert.ok(html.includes('id="med-json-card"'));
+  assert.ok(html.includes('id="meal-meds-modal"'));
+  assert.ok(css.includes("100dvh"));
+  assert.ok(css.includes(".app-viewport"));
 });

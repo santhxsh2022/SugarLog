@@ -1,13 +1,18 @@
 const CACHE_PREFIX = "sugar-log-pwa-";
-const CACHE_NAME = "sugar-log-pwa-v4";
+const CACHE_NAME = "sugar-log-pwa-v6";
 
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
   "./css/styles.css",
+  "./fonts/San-Francisco-Pro-Fonts-master/San-Francisco-Pro-Fonts-master/SF-Pro-Text-Regular.otf",
+  "./fonts/San-Francisco-Pro-Fonts-master/San-Francisco-Pro-Fonts-master/SF-Pro-Text-Semibold.otf",
+  "./fonts/San-Francisco-Pro-Fonts-master/San-Francisco-Pro-Fonts-master/SF-Pro-Display-Semibold.otf",
+  "./fonts/San-Francisco-Pro-Fonts-master/San-Francisco-Pro-Fonts-master/SF-Pro-Display-Bold.otf",
   "./js/app.js",
   "./js/db.js",
+  "./js/medicines.js",
   "./js/firebaseConfig.js",
   "./js/cloudSync.js",
   "./js/adminLock.js",

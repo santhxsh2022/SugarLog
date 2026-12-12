@@ -84,3 +84,34 @@ export function renderSugarChartSvg(readings, ranges) {
     </svg>
   `;
 }
+
+/**
+ * Lightweight semi-circular SVG gauge for average blood sugar (zero-lag on older phones).
+ */
+export function renderSugarGaugeSvg(avgValue, ranges, labelText = "Average") {
+  if (typeof avgValue !== "number" || Number.isNaN(avgValue)) {
+    return `<div class="muted" style="padding:8px 0;">No readings yet for gauge.</div>`;
+  }
+  const minVal = 40;
+  const maxVal = Math.max(300, (ranges?.redHigh ?? 250) + 40);
+  const clamped = Math.max(minVal, Math.min(maxVal, avgValue));
+  const pct = (clamped - minVal) / (maxVal - minVal);
+  // Angle from 180deg (left) to 0deg (right)
+  const angle = Math.PI * (1 - pct);
+  const cx = 130;
+  const cy = 122;
+  const r = 92;
+  const dotX = (cx + r * Math.cos(angle)).toFixed(1);
+  const dotY = (cy - r * Math.sin(angle)).toFixed(1);
+
+  return `
+    <svg viewBox="0 0 260 148" width="240" height="136" role="img" aria-label="${labelText}: ${Math.round(avgValue)} mg/dL">
+      <path d="M 38 122 A 92 92 0 0 1 112 32" fill="none" stroke="#0ea5e9" stroke-width="16" stroke-linecap="round" opacity="0.88" />
+      <path d="M 120 30 A 92 92 0 0 1 190 52" fill="none" stroke="#f59e0b" stroke-width="16" stroke-linecap="round" opacity="0.88" />
+      <path d="M 198 60 A 92 92 0 0 1 222 122" fill="none" stroke="#ef4444" stroke-width="16" stroke-linecap="round" opacity="0.88" />
+      <circle cx="${dotX}" cy="${dotY}" r="10" fill="#ffffff" stroke="#0f172a" stroke-width="4" />
+      <text x="${cx}" y="102" text-anchor="middle" font-size="34" font-weight="800" fill="currentColor">${Math.round(avgValue)}</text>
+      <text x="${cx}" y="122" text-anchor="middle" font-size="14" font-weight="600" fill="#64748b">mg/dL · ${labelText}</text>
+    </svg>
+  `;
+}

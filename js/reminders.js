@@ -207,7 +207,7 @@ export async function showBrowserNotification(title, body, reminderId, meta = {}
       ? [
           { action: "taken", title: "Taken" },
           { action: "snooze", title: "Snooze 10 min" },
-          { action: "skip", title: "Skip" }
+          { action: "missed", title: "Missed" }
         ]
       : [
           { action: "snooze", title: "Snooze 10 min" },

@@ -34,7 +34,7 @@ import {
   formatReadableDate
 } from "./reportTemplate.js";
 import { generateReportPdfBlob } from "./pdf.js";
-import { renderSugarChartSvg } from "./chart.js";
+import { renderSugarChartSvg, renderSugarGaugeSvg } from "./chart.js";
 import {
   getNotificationStatus,
   requestNotificationPermission,
@@ -49,6 +49,15 @@ import {
   triggerHaptic
 } from "./reminders.js";
 import { createSwUpdateController } from "./swUpdate.js";
+import {
+  MEAL_CATEGORIES,
+  EXAMPLE_MEDICINES_JSON,
+  normalizeMedicine,
+  groupDosesByMeal,
+  getActiveMealPeriod,
+  getDefaultTimeForMeal,
+  parseMedicinesJson
+} from "./medicines.js";
 
 const SUGAR_SLOTS = [
   { key: "fasting", labelKey: "slotFasting" },
@@ -66,6 +75,7 @@ let historyDaysRange = 7;
 let reportMode = "daily"; // "daily" | "weekly"
 let activeReminder = null; // { id, kind, title, body, dateKey, medicineId, doseIndex, scheduledTime }
 let activeMealPrompt = null; // { mealType, dateKey, remId }
+let activeMealMedsContext = null; // { mealKey, dateKey }
 let swUpdater = null;
 let currentScreen = "home";
 let pendingPinCallback = null;
@@ -126,6 +136,41 @@ function escapeHtml(str) {
     .replaceAll('"', "&quot;");
 }
 
+// ---- Full-Screen Mode Helper ----
+function updateFullscreenButtons() {
+  const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+  const headerBtn = document.getElementById("btn-fullscreen");
+  if (headerBtn) {
+    headerBtn.textContent = isFs ? "⤢ Exit" : "⛶ Full";
+  }
+  const settingsBtn = document.getElementById("btn-settings-fullscreen");
+  if (settingsBtn) {
+    settingsBtn.textContent = isFs ? "Exit Full Screen" : "Full Screen Mode";
+  }
+}
+
+async function toggleFullscreen() {
+  triggerHaptic(12);
+  const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+  try {
+    if (isFs) {
+      if (document.exitFullscreen) await document.exitFullscreen();
+      else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+    } else {
+      const el = document.documentElement;
+      if (el.requestFullscreen) await el.requestFullscreen();
+      else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+      else {
+        showToast("On iPhone/iPad: tap Share → Add to Home Screen for full screen.");
+        return;
+      }
+    }
+  } catch {
+    showToast("Full screen not allowed here. Add to Home Screen for full screen.");
+  }
+  updateFullscreenButtons();
+}
+
 // ---- Navigation ----
 function showScreen(screenName) {
   currentScreen = screenName;
@@ -137,6 +182,9 @@ function showScreen(screenName) {
   document.querySelectorAll(".nav-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.screen === screenName);
   });
+
+  const vp = document.getElementById("app-viewport");
+  if (vp) vp.scrollTop = 0;
 
   if (screenName === "home") renderHome();
   if (screenName === "food") renderFoodScreen();
@@ -266,39 +314,21 @@ async function renderHome() {
   redAlert.textContent = t("contactDoctorAlert");
   redAlert.classList.toggle("hidden", !hasRedToday);
 
-  // Medicines checklist
+  // Meal-categorized medicines checklist (Breakfast, Lunch, Dinner, Bedtime)
   const medsListEl = document.getElementById("home-meds-list");
   medsListEl.innerHTML = "";
 
   const now = new Date();
-  const nowMins = now.getHours() * 60 + now.getMinutes();
-  const doseItems = [];
+  const mealGroups = groupDosesByMeal(medicines, medLogs, now, appSettings.mealTimes);
+  const activePeriod = getActiveMealPeriod(now);
+
   let totalDoses = 0;
   let takenDoses = 0;
-
-  for (const med of medicines) {
-    const times = Array.isArray(med.times) ? med.times : [];
-    times.forEach((timeStr, idx) => {
+  for (const cat of MEAL_CATEGORIES) {
+    for (const item of mealGroups[cat.key]) {
       totalDoses += 1;
-      const log = medLogs.find((l) => l.medicineId === med.id && l.doseIndex === idx);
-      const [hh, mm] = (timeStr || "00:00").split(":").map(Number);
-      const schedMins = hh * 60 + mm;
-
-      let state = "upcoming";
-      if (log) {
-        if (log.status === "skipped") {
-          state = "skipped";
-        } else {
-          state = "taken";
-          takenDoses += 1;
-        }
-      } else if (nowMins > schedMins + 60) {
-        state = "missed";
-      } else if (nowMins >= schedMins - 15) {
-        state = "due";
-      }
-      doseItems.push({ med, idx, timeStr, schedMins, log, state });
-    });
+      if (item.state === "taken") takenDoses += 1;
+    }
   }
 
   // Update Progress Ring
@@ -311,53 +341,186 @@ async function renderHome() {
   document.getElementById("progress-ring-pct").textContent = `${pct}%`;
   document.getElementById("home-progress-sub").textContent = `${readingsDone}/4 readings · ${takenDoses}/${totalDoses} medicines`;
 
+  // Update Latest Blood Sugar Hero + Mini Sparkline
+  const heroBox = document.getElementById("home-sugar-hero");
+  const sortedTodaySugar = [...sugarLogs].sort((a, b) => (b.dateTime || "").localeCompare(a.dateTime || ""));
+  if (sortedTodaySugar.length > 0) {
+    const latestReading = sortedTodaySugar[0];
+    const latestVal = Number(latestReading.value);
+    const latestStatus = evaluateSugarStatus(latestVal, ranges);
+    document.getElementById("sugar-hero-val").textContent = String(latestReading.value);
+    const pill = document.getElementById("sugar-hero-pill");
+    if (latestStatus === "green") {
+      pill.textContent = "In Range";
+      pill.className = "badge badge-taken";
+    } else if (latestStatus === "yellow") {
+      pill.textContent = "Watch";
+      pill.className = "badge badge-upcoming";
+    } else if (latestStatus === "red") {
+      pill.textContent = "Alert";
+      pill.className = "badge badge-missed";
+    } else {
+      pill.className = "badge hidden";
+    }
+    const slotObj = SUGAR_SLOTS.find((s) => s.key === latestReading.slot);
+    const tStr = latestReading.dateTime ? latestReading.dateTime.slice(11, 16) : "";
+    document.getElementById("sugar-hero-sub").textContent = `${slotObj ? t(slotObj.labelKey) : ""} ${tStr ? "· " + tStr : ""}`.trim();
+
+    const barsEl = document.getElementById("sugar-hero-bars");
+    barsEl.innerHTML = SUGAR_SLOTS.map((s) => {
+      const entry = sugarLogs.find((l) => l.slot === s.key);
+      const val = entry ? Number(entry.value) : 0;
+      const h = entry ? Math.max(10, Math.min(44, Math.round((val / 300) * 44))) : 8;
+      const st = entry ? evaluateSugarStatus(val, ranges) : "neutral";
+      const color = st === "red" ? "#ef4444" : st === "yellow" ? "#f59e0b" : st === "green" ? "#10b981" : "#94a3b8";
+      return `<div class="mini-bar" style="height:${h}px; background:${color}; opacity:${entry ? 1 : 0.35};"></div>`;
+    }).join("");
+    heroBox.classList.remove("hidden");
+  } else {
+    heroBox.classList.add("hidden");
+  }
+
+  // Update Bento Tile: Today in Range
+  const tirValEl = document.getElementById("bento-tir-val");
+  const tirSubEl = document.getElementById("bento-tir-sub");
+  if (sugarLogs.length > 0 && hasAnyRange) {
+    const inRangeCount = sugarLogs.filter((l) => evaluateSugarStatus(Number(l.value), ranges) === "green").length;
+    const tirPct = Math.round((inRangeCount / sugarLogs.length) * 100);
+    tirValEl.textContent = `${tirPct}%`;
+    tirSubEl.textContent = `${inRangeCount}/${sugarLogs.length} in range`;
+  } else if (sugarLogs.length > 0) {
+    tirValEl.textContent = `${sugarLogs.length}`;
+    tirSubEl.textContent = "readings today";
+  } else {
+    tirValEl.textContent = "--";
+    tirSubEl.textContent = "Add readings";
+  }
+
+  // Update Bento Tile: Next Dose
+  const nextDoseValEl = document.getElementById("bento-next-dose-val");
+  const nextDoseSubEl = document.getElementById("bento-next-dose-sub");
+  const pendingDoses = [];
+  for (const cat of MEAL_CATEGORIES) {
+    for (const item of mealGroups[cat.key]) {
+      if (!item.log) pendingDoses.push(item);
+    }
+  }
+  pendingDoses.sort((a, b) => (a.scheduledTime || "23:59").localeCompare(b.scheduledTime || "23:59"));
+  if (pendingDoses.length > 0) {
+    const nextItem = pendingDoses[0];
+    nextDoseValEl.textContent = nextItem.scheduledTime || "--:--";
+    nextDoseSubEl.textContent = nextItem.med?.name || "Medicine";
+  } else {
+    nextDoseValEl.textContent = totalDoses > 0 ? "Done" : "--";
+    nextDoseSubEl.textContent = totalDoses > 0 ? "All doses logged" : "No medicines yet";
+  }
+
   if (!medicines.length) {
     medsListEl.innerHTML = `<div class="card muted">${escapeHtml(t("noMedsYet"))}</div>`;
     refreshDueNowBanner();
     return;
   }
 
-  const order = { due: 0, missed: 1, upcoming: 2, taken: 3, skipped: 4 };
-  doseItems.sort((a, b) => order[a.state] - order[b.state] || a.schedMins - b.schedMins);
+  for (const cat of MEAL_CATEGORIES) {
+    const items = mealGroups[cat.key];
+    if (!items.length) continue;
 
-  for (const item of doseItems) {
-    const row = document.createElement("div");
-    row.className = `med-item ${item.state === "due" ? "med-due" : item.state === "missed" ? "med-missed" : item.state === "taken" ? "med-taken" : ""}`;
+    const unmarked = items.filter((it) => !it.log);
+    const allDone = unmarked.length === 0;
+    const isNow = cat.key === activePeriod && !allDone;
 
-    let badgeHtml = "";
-    if (item.state === "due") badgeHtml = `<span class="badge badge-due">${escapeHtml(t("dueNow"))}</span>`;
-    else if (item.state === "missed") badgeHtml = `<span class="badge badge-missed">${escapeHtml(t("missed"))}</span>`;
-    else if (item.state === "taken") badgeHtml = `<span class="badge badge-taken">${escapeHtml(t("takenAt", { time: item.log.takenAt }))}</span>`;
-    else if (item.state === "skipped") badgeHtml = `<span class="muted">Skipped</span>`;
-    else badgeHtml = `<span class="muted">${escapeHtml(t("upcoming", { time: item.timeStr }))}</span>`;
+    const groupCard = document.createElement("div");
+    groupCard.className = `meal-med-group ${isNow ? "meal-now" : ""} ${allDone ? "meal-complete" : ""}`;
 
-    row.innerHTML = `
-      <div style="flex:1;">
-        <div class="card-title">${escapeHtml(item.med.name)}</div>
-        <div class="muted">${escapeHtml(item.med.dose)} · ${escapeHtml(item.med.type)} · ${escapeHtml(item.timeStr)}</div>
-        <div style="margin-top:6px;">${badgeHtml}</div>
+    const pillHtml = isNow
+      ? `<span class="badge badge-due">Right now</span>`
+      : allDone
+      ? `<span class="badge badge-taken">All done ✓</span>`
+      : `<span class="muted">${unmarked.length} left</span>`;
+
+    groupCard.innerHTML = `
+      <div class="meal-med-header">
+        <div class="meal-med-title"><span>${cat.icon}</span><span>${escapeHtml(cat.label)} Medicines</span></div>
+        ${pillHtml}
       </div>
       ${
-        item.state === "taken" || item.state === "skipped"
-          ? ""
-          : `<button class="btn btn-success btn-sm" type="button">${escapeHtml(t("takenBtn"))}</button>`
+        !allDone
+          ? `<p class="meal-med-question">Did you take your ${escapeHtml(cat.label)} medicines?</p>`
+          : ""
       }
+      ${
+        unmarked.length >= 2
+          ? `<button class="btn btn-success btn-block btn-all-meal" type="button" style="margin-bottom:12px;">✓ All ${escapeHtml(cat.label)} Taken</button>`
+          : ""
+      }
+      <div class="meal-med-rows"></div>
     `;
 
-    const btn = row.querySelector("button");
-    if (btn) {
-      btn.addEventListener("click", async () => {
-        await markMedicineTaken(todayKey, item.med, item.idx, item.timeStr);
+    const allBtn = groupCard.querySelector(".btn-all-meal");
+    if (allBtn) {
+      allBtn.addEventListener("click", async () => {
+        for (const it of unmarked) {
+          await markMedicineTaken(todayKey, it.med, it.doseIndex, it.timeStr, false);
+        }
+        showSuccessAnimation(`All ${cat.label} Taken`);
         renderHome();
       });
     }
-    medsListEl.appendChild(row);
+
+    const rowsEl = groupCard.querySelector(".meal-med-rows");
+    for (const item of items) {
+      const row = document.createElement("div");
+      const rowCls = item.state === "taken" ? "is-taken" : item.state === "missed" ? "is-missed" : "";
+      row.className = `meal-med-row ${rowCls}`;
+
+      if (item.log) {
+        const badge =
+          item.state === "taken"
+            ? `<span class="badge badge-taken">✓ Taken at ${escapeHtml(item.log.takenAt)}</span>`
+            : `<span class="badge badge-missed">✕ Missed</span>`;
+        row.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div style="min-width:0; flex:1;">
+              <div class="card-title">${escapeHtml(item.med.name)}</div>
+              <div class="muted">${escapeHtml(item.med.dose)} · ${escapeHtml(item.med.type)}</div>
+              <div style="margin-top:6px;">${badge}</div>
+            </div>
+            <button class="btn btn-secondary btn-sm btn-undo" type="button">Undo</button>
+          </div>
+        `;
+        row.querySelector(".btn-undo").addEventListener("click", async () => {
+          await undoMedicineLog(item.log.id);
+          renderHome();
+        });
+      } else {
+        row.innerHTML = `
+          <div class="card-title">${escapeHtml(item.med.name)}</div>
+          <div class="muted">${escapeHtml(item.med.dose)} · ${escapeHtml(item.med.type)} · ${escapeHtml(item.timeStr)}</div>
+          <div class="meal-med-actions">
+            <button class="btn btn-success btn-taken" type="button">✓ Taken</button>
+            <button class="btn btn-missed-outline btn-missed" type="button">✕ Missed</button>
+          </div>
+        `;
+        row.querySelector(".btn-taken").addEventListener("click", async () => {
+          await markMedicineTaken(todayKey, item.med, item.doseIndex, item.timeStr);
+          renderHome();
+        });
+        row.querySelector(".btn-missed").addEventListener("click", async () => {
+          await markMedicineMissed(todayKey, item.med, item.doseIndex, item.timeStr);
+          renderHome();
+        });
+      }
+
+      rowsEl.appendChild(row);
+    }
+
+    medsListEl.appendChild(groupCard);
   }
 
   refreshDueNowBanner();
 }
 
-async function markMedicineTaken(dateKey, med, doseIndex, scheduledTime) {
+async function markMedicineTaken(dateKey, med, doseIndex, scheduledTime, showAnim = true) {
   const takenAt = getLocalTimeInputValue(new Date());
   await putItem("medicineLogs", {
     id: `${dateKey}_${med.id}_${doseIndex}`,
@@ -369,10 +532,11 @@ async function markMedicineTaken(dateKey, med, doseIndex, scheduledTime) {
     status: "taken"
   });
   dismissReminderForToday(`med_${med.id}_${doseIndex}_${dateKey}`, dateKey);
-  showSuccessAnimation(`${med.name} Taken`);
+  if (showAnim) showSuccessAnimation(`${med.name} Taken`);
 }
 
-async function markMedicineSkipped(dateKey, med, doseIndex, scheduledTime) {
+async function markMedicineMissed(dateKey, med, doseIndex, scheduledTime) {
+  triggerHaptic(15);
   await putItem("medicineLogs", {
     id: `${dateKey}_${med.id}_${doseIndex}`,
     dateKey,
@@ -380,10 +544,20 @@ async function markMedicineSkipped(dateKey, med, doseIndex, scheduledTime) {
     doseIndex,
     scheduledTime,
     takenAt: "",
-    status: "skipped"
+    status: "missed"
   });
   dismissReminderForToday(`med_${med.id}_${doseIndex}_${dateKey}`, dateKey);
-  showToast(`${med.name} skipped`);
+  showToast(`${med.name} marked missed`);
+}
+
+async function undoMedicineLog(logId) {
+  triggerHaptic(10);
+  await deleteItem("medicineLogs", logId);
+  showToast("Cleared. Tap Taken or Missed.");
+}
+
+async function markMedicineSkipped(dateKey, med, doseIndex, scheduledTime) {
+  return markMedicineMissed(dateKey, med, doseIndex, scheduledTime);
 }
 
 // ---- Screen 2: Add Sugar Reading ----
@@ -558,17 +732,32 @@ async function handleFoodSubmit(e) {
 }
 
 // ---- Screen 4: Medicines ----
+function getSelectedMealCheckboxes() {
+  return Array.from(document.querySelectorAll(".med-meal-cb:checked")).map((cb) => cb.value);
+}
+
 function renderMedTimeInputs() {
-  const count = Number(document.getElementById("med-times-per-day").value) || 1;
+  const selectedMeals = getSelectedMealCheckboxes();
   const container = document.getElementById("med-time-inputs");
-  const defaults = ["08:00", "13:00", "20:00", "22:00"];
+  const prevValues = {};
+  container.querySelectorAll("input[data-meal]").forEach((inp) => {
+    prevValues[inp.dataset.meal] = inp.value;
+  });
+
   container.innerHTML = "";
-  for (let i = 0; i < count; i++) {
+  if (!selectedMeals.length) {
+    container.innerHTML = `<p class="muted" style="margin-top:0;">Select at least one meal above.</p>`;
+    return;
+  }
+
+  for (const mealKey of selectedMeals) {
+    const cat = MEAL_CATEGORIES.find((c) => c.key === mealKey) || { label: mealKey, icon: "💊" };
+    const defaultVal = prevValues[mealKey] || getDefaultTimeForMeal(mealKey, appSettings?.mealTimes);
     const div = document.createElement("div");
     div.className = "form-group";
     div.innerHTML = `
-      <label for="med-time-${i}">${escapeHtml(t("medTimeSlotLabel", { n: i + 1 }))}</label>
-      <input id="med-time-${i}" type="time" value="${defaults[i] || "09:00"}" required />
+      <label for="med-time-${mealKey}">${cat.icon} ${escapeHtml(cat.label)} Reminder Time</label>
+      <input id="med-time-${mealKey}" data-meal="${mealKey}" type="time" value="${escapeHtml(defaultVal)}" required />
     `;
     container.appendChild(div);
   }
@@ -578,6 +767,7 @@ async function renderMedicinesScreen() {
   const isCaregiver = isAdminUnlocked();
   document.getElementById("meds-caregiver-lock").classList.toggle("hidden", isCaregiver);
   document.getElementById("med-form").classList.toggle("hidden", !isCaregiver);
+  document.getElementById("med-json-card").classList.toggle("hidden", !isCaregiver);
   if (isCaregiver && !document.getElementById("med-time-inputs").children.length) {
     renderMedTimeInputs();
   }
@@ -590,27 +780,39 @@ async function renderMedicinesScreen() {
     return;
   }
 
-  for (const med of medicines) {
-    const card = document.createElement("div");
-    card.className = "card";
-    card.innerHTML = `
-      <div style="display:flex; justify-content:space-between; align-items:start; gap:10px;">
-        <div>
-          <div class="card-title">${escapeHtml(med.name)}</div>
-          <div>${escapeHtml(med.type)} · <strong>${escapeHtml(med.dose)}</strong></div>
-          <div class="muted">Times: ${escapeHtml((med.times || []).join(", "))}</div>
+  const normalized = medicines.map((m) => normalizeMedicine(m, appSettings?.mealTimes));
+  for (const cat of MEAL_CATEGORIES) {
+    const inCat = normalized.filter((m) => m.slots.some((s) => s.meal === cat.key));
+    if (!inCat.length) continue;
+
+    const group = document.createElement("div");
+    group.className = "card";
+    group.innerHTML = `<h3 style="margin-top:0;">${cat.icon} ${escapeHtml(cat.label)} Medicines</h3>`;
+
+    for (const med of inCat) {
+      const slotTimes = med.slots.filter((s) => s.meal === cat.key).map((s) => s.time).join(", ");
+      const row = document.createElement("div");
+      row.className = "meal-med-row";
+      row.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:start; gap:10px; flex-wrap:wrap;">
+          <div style="min-width:0; flex:1;">
+            <div class="card-title">${escapeHtml(med.name)}</div>
+            <div>${escapeHtml(med.type)} · <strong>${escapeHtml(med.dose)}</strong></div>
+            <div class="muted">Time: ${escapeHtml(slotTimes)}</div>
+          </div>
+          ${isCaregiver ? `<button class="btn btn-danger btn-sm" type="button">${escapeHtml(t("deleteBtn"))}</button>` : ""}
         </div>
-        ${isCaregiver ? `<button class="btn btn-danger btn-sm" type="button">${escapeHtml(t("deleteBtn"))}</button>` : ""}
-      </div>
-    `;
-    const delBtn = card.querySelector("button");
-    if (delBtn) {
-      delBtn.addEventListener("click", async () => {
-        await deleteItem("medicines", med.id);
-        renderMedicinesScreen();
-      });
+      `;
+      const delBtn = row.querySelector("button");
+      if (delBtn) {
+        delBtn.addEventListener("click", async () => {
+          await deleteItem("medicines", med.id);
+          renderMedicinesScreen();
+        });
+      }
+      group.appendChild(row);
     }
-    list.appendChild(card);
+    list.appendChild(group);
   }
 }
 
@@ -620,27 +822,73 @@ async function handleMedSubmit(e) {
   const name = document.getElementById("med-name").value.trim();
   const type = document.getElementById("med-type").value;
   const dose = document.getElementById("med-dose").value.trim();
-  const count = Number(document.getElementById("med-times-per-day").value) || 1;
-  const times = [];
-  for (let i = 0; i < count; i++) {
-    const val = document.getElementById(`med-time-${i}`)?.value || "08:00";
-    times.push(val);
-  }
+  const selectedMeals = getSelectedMealCheckboxes();
   if (!name || !dose) return;
+  if (!selectedMeals.length) {
+    showToast("Please select at least one meal.");
+    return;
+  }
+
+  const slots = selectedMeals.map((mealKey) => {
+    const val =
+      document.getElementById(`med-time-${mealKey}`)?.value ||
+      getDefaultTimeForMeal(mealKey, appSettings?.mealTimes);
+    return { meal: mealKey, time: val };
+  });
 
   await putItem("medicines", {
     id: uid(),
     name,
     type,
     dose,
-    timesPerDay: count,
-    times
+    slots,
+    timesPerDay: slots.length,
+    times: slots.map((s) => s.time)
   });
 
   document.getElementById("med-name").value = "";
   document.getElementById("med-dose").value = "";
   showSuccessAnimation("Medicine Saved");
   renderMedicinesScreen();
+}
+
+async function importMedicinesFromJson(replaceAll = false) {
+  if (!isAdminUnlocked()) return;
+  const statusEl = document.getElementById("meds-json-status");
+  const jsonText = document.getElementById("meds-json-textarea").value;
+  statusEl.className = "alert hidden";
+
+  try {
+    const { medicines: parsedMeds, errors } = parseMedicinesJson(jsonText, appSettings?.mealTimes, uid);
+
+    if (replaceAll) {
+      const existing = await getAll("medicines");
+      if (existing.length > 0 && !confirm(`Replace all ${existing.length} existing medicines with ${parsedMeds.length} medicines from JSON?`)) {
+        return;
+      }
+      await replaceStoreItems("medicines", parsedMeds);
+      for (const oldMed of existing) {
+        deleteItemFromCloud("medicines", oldMed.id).catch(() => {});
+      }
+      for (const m of parsedMeds) {
+        pushItemToCloud("medicines", m).catch(() => {});
+      }
+    } else {
+      for (const m of parsedMeds) {
+        await putItem("medicines", m);
+      }
+    }
+
+    statusEl.className = errors.length ? "alert alert-yellow" : "alert alert-green";
+    statusEl.textContent = errors.length
+      ? `Imported ${parsedMeds.length} medicines (${errors.length} skipped: ${errors.join("; ")})`
+      : `${replaceAll ? "Replaced with" : "Added"} ${parsedMeds.length} medicines.`;
+    showSuccessAnimation(`${parsedMeds.length} Meds Saved`);
+    renderMedicinesScreen();
+  } catch (err) {
+    statusEl.className = "alert alert-red";
+    statusEl.textContent = err.message || "Could not import medicines JSON.";
+  }
 }
 
 // ---- Screen 5: History ----
@@ -682,7 +930,7 @@ async function renderHistoryScreen() {
   for (const dk of days) {
     const daySugar = recentSugar.filter((s) => s.dateKey === dk);
     const dayFood = allFood.filter((f) => f.dateKey === dk);
-    const dayMeds = allMedLogs.filter((m) => m.dateKey === dk && m.status !== "skipped");
+    const dayMeds = allMedLogs.filter((m) => m.dateKey === dk && m.status !== "skipped" && m.status !== "missed");
 
     const card = document.createElement("div");
     card.className = "card";
@@ -739,8 +987,10 @@ async function buildReportForDate(dateKey) {
   for (const med of medicines) {
     (med.times || []).forEach((timeStr, idx) => {
       const log = medLogs.find((l) => l.medicineId === med.id && l.doseIndex === idx);
-      if (log && log.status !== "skipped") {
+      if (log && log.status === "taken") {
         takenMeds.push(`${med.name} ${med.dose} (${log.takenAt})`);
+      } else if (log && (log.status === "missed" || log.status === "skipped")) {
+        missedMeds.push(`${med.name} ${med.dose} (${timeStr})`);
       } else if (!log) {
         const [hh, mm] = (timeStr || "00:00").split(":").map(Number);
         const schedMins = hh * 60 + mm;
@@ -777,13 +1027,14 @@ async function buildWeeklySummary() {
 
   const recentSugar = allSugar.filter((s) => s.dateKey >= startKey && s.dateKey <= endKey);
   const recentMedLogs = allMedLogs.filter((m) => m.dateKey >= startKey && m.dateKey <= endKey);
-  const takenCount = recentMedLogs.filter((m) => m.status !== "skipped").length;
+  const takenCount = recentMedLogs.filter((m) => m.status === "taken").length;
+  const explicitMissed = recentMedLogs.filter((m) => m.status === "missed" || m.status === "skipped").length;
 
   let expectedDoses = 0;
   for (const med of allMeds) {
     expectedDoses += (med.times || []).length * 7;
   }
-  const missedCount = Math.max(0, expectedDoses - recentMedLogs.length);
+  const missedCount = Math.max(explicitMissed, expectedDoses - takenCount);
 
   return {
     dateKey: endKey,
@@ -805,18 +1056,33 @@ async function renderReportScreen() {
 
   let text = "";
   let dateKey = getLocalDateKey();
+  let gaugeAvg = null;
+  let gaugeLabel = "Average";
 
   if (reportMode === "daily") {
     const dateInput = document.getElementById("report-date");
     if (!dateInput.value) dateInput.value = dateKey;
     dateKey = dateInput.value;
     text = await buildReportForDate(dateKey);
+    const daySugars = await getByDate("sugarLogs", dateKey);
+    if (daySugars.length) {
+      gaugeAvg = daySugars.reduce((s, x) => s + Number(x.value || 0), 0) / daySugars.length;
+      gaugeLabel = "Daily Avg";
+    }
   } else {
     const weekly = await buildWeeklySummary();
     dateKey = weekly.dateKey;
     text = weekly.text;
+    const allSugars = await getAll("sugarLogs");
+    const cutoff = getDaysAgoKey(6);
+    const weekSugars = allSugars.filter((l) => l.dateKey >= cutoff);
+    if (weekSugars.length) {
+      gaugeAvg = weekSugars.reduce((s, x) => s + Number(x.value || 0), 0) / weekSugars.length;
+      gaugeLabel = "7-Day Avg";
+    }
   }
 
+  document.getElementById("report-gauge").innerHTML = renderSugarGaugeSvg(gaugeAvg, appSettings.ranges, gaugeLabel);
   document.getElementById("report-preview").textContent = text;
   document.getElementById("btn-share-wa").href = buildWhatsAppUrl(text, appSettings.hospitalWhatsApp);
   document.getElementById("btn-share-email").href = buildMailtoUrl(
@@ -1043,6 +1309,73 @@ async function confirmMealEaten(mealTimeHHMM) {
   document.getElementById("meal-modal").classList.remove("open");
   activeMealPrompt = null;
   showSuccessAnimation(`Check sugar at ${checkSugarAt}`);
+  await maybeOpenMealMedsModal(mealType.toLowerCase(), dateKey);
+}
+
+// ---- Meal-Categorized Medicines Prompt Modal ----
+async function maybeOpenMealMedsModal(mealKey, dateKey) {
+  const [medicines, medLogs] = await Promise.all([
+    getAll("medicines"),
+    getByDate("medicineLogs", dateKey)
+  ]);
+  const groups = groupDosesByMeal(medicines, medLogs, new Date(), appSettings?.mealTimes);
+  const items = groups[mealKey] || [];
+  const unmarked = items.filter((it) => !it.log);
+  if (!unmarked.length) return;
+  await openMealMedsModal(mealKey, dateKey);
+}
+
+async function openMealMedsModal(mealKey, dateKey) {
+  activeMealMedsContext = { mealKey, dateKey };
+  const cat = MEAL_CATEGORIES.find((c) => c.key === mealKey) || { icon: "💊", label: mealKey };
+  const [medicines, medLogs] = await Promise.all([
+    getAll("medicines"),
+    getByDate("medicineLogs", dateKey)
+  ]);
+  const groups = groupDosesByMeal(medicines, medLogs, new Date(), appSettings?.mealTimes);
+  const items = groups[mealKey] || [];
+
+  document.getElementById("meal-meds-title").textContent = `${cat.icon} ${cat.label} Medicines`;
+  document.getElementById("meal-meds-sub").textContent = `Did you take your ${cat.label} medicines?`;
+
+  const listEl = document.getElementById("meal-meds-items");
+  listEl.innerHTML = "";
+  const unmarked = items.filter((it) => !it.log);
+  document.getElementById("btn-meal-meds-all-taken").classList.toggle("hidden", unmarked.length === 0);
+
+  for (const item of items) {
+    const row = document.createElement("div");
+    const cls = item.state === "taken" ? "is-taken" : item.state === "missed" ? "is-missed" : "";
+    row.className = `meal-med-row ${cls}`;
+    if (item.log) {
+      row.innerHTML = `
+        <div class="card-title">${escapeHtml(item.med.name)} (${escapeHtml(item.med.dose)})</div>
+        <div>${item.state === "taken" ? `<span class="badge badge-taken">✓ Taken at ${escapeHtml(item.log.takenAt)}</span>` : `<span class="badge badge-missed">✕ Missed</span>`}</div>
+      `;
+    } else {
+      row.innerHTML = `
+        <div class="card-title">${escapeHtml(item.med.name)}</div>
+        <div class="muted">${escapeHtml(item.med.dose)} · ${escapeHtml(item.med.type)}</div>
+        <div class="meal-med-actions">
+          <button class="btn btn-success btn-mm-taken" type="button">✓ Taken</button>
+          <button class="btn btn-missed-outline btn-mm-missed" type="button">✕ Missed</button>
+        </div>
+      `;
+      row.querySelector(".btn-mm-taken").addEventListener("click", async () => {
+        await markMedicineTaken(dateKey, item.med, item.doseIndex, item.timeStr);
+        await openMealMedsModal(mealKey, dateKey);
+        renderHome();
+      });
+      row.querySelector(".btn-mm-missed").addEventListener("click", async () => {
+        await markMedicineMissed(dateKey, item.med, item.doseIndex, item.timeStr);
+        await openMealMedsModal(mealKey, dateKey);
+        renderHome();
+      });
+    }
+    listEl.appendChild(row);
+  }
+
+  document.getElementById("meal-meds-modal").classList.add("open");
 }
 
 // ---- Reminder Modal & Escalation Loop ----
@@ -1064,7 +1397,8 @@ async function checkReminders() {
   if (!appSettings) return;
   if (
     document.getElementById("reminder-modal").classList.contains("open") ||
-    document.getElementById("meal-modal").classList.contains("open")
+    document.getElementById("meal-modal").classList.contains("open") ||
+    document.getElementById("meal-meds-modal").classList.contains("open")
   ) {
     return;
   }
@@ -1078,28 +1412,53 @@ async function checkReminders() {
     getByDate("mealPrompts", dateKey)
   ]);
 
-  // 1. Medicines (with 15-min missed-dose escalation)
-  for (const med of medicines) {
-    const times = Array.isArray(med.times) ? med.times : [];
-    for (let idx = 0; idx < times.length; idx++) {
-      const takenOrSkipped = medLogs.some((l) => l.medicineId === med.id && l.doseIndex === idx);
-      if (takenOrSkipped) continue;
-      const remId = `med_${med.id}_${idx}_${dateKey}`;
-      const evalRes = evaluateEscalationReminder(remId, times[idx], now, dateKey);
+  // 1. Meal-categorized Medicines check (Breakfast / Lunch / Dinner / Bedtime, with 15-min escalation)
+  const mealGroups = groupDosesByMeal(medicines, medLogs, now, appSettings.mealTimes);
+  for (const cat of MEAL_CATEGORIES) {
+    const dueItems = mealGroups[cat.key].filter((it) => !it.log);
+    if (!dueItems.length) continue;
+
+    let triggeredItem = null;
+    let isEscalation = false;
+    for (const item of dueItems) {
+      const remId = `med_${item.med.id}_${item.doseIndex}_${dateKey}`;
+      const evalRes = evaluateEscalationReminder(remId, item.timeStr, now, dateKey);
       if (evalRes) {
-        recordEscalationFired(remId, dateKey, evalRes.phase, now.getTime());
-        triggerReminderModal({
-          id: remId,
-          kind: "medicine",
-          title: evalRes.isEscalation ? "Reminder (2nd notice)" : t("reminderTitle"),
-          body: `Time for medicine: ${med.name} (${med.dose})`,
-          dateKey,
-          med,
-          doseIndex: idx,
-          scheduledTime: times[idx]
-        });
-        return;
+        triggeredItem = { item, remId, evalRes };
+        isEscalation = evalRes.isEscalation;
+        break;
       }
+    }
+
+    if (triggeredItem) {
+      for (const item of dueItems) {
+        const rid = `med_${item.med.id}_${item.doseIndex}_${dateKey}`;
+        recordEscalationFired(rid, dateKey, triggeredItem.evalRes.phase, now.getTime());
+      }
+      if (dueItems.length === 1) {
+        const only = dueItems[0];
+        triggerReminderModal({
+          id: triggeredItem.remId,
+          kind: "medicine",
+          title: isEscalation ? `${cat.icon} ${cat.label} Reminder (2nd notice)` : `${cat.icon} ${cat.label} Medicine`,
+          body: `Did you take ${only.med.name} (${only.med.dose})?`,
+          dateKey,
+          med: only.med,
+          doseIndex: only.doseIndex,
+          scheduledTime: only.timeStr
+        });
+      } else {
+        const names = dueItems.map((d) => d.med.name).join(", ");
+        if (appSettings.alarmSound) playAlarmSound();
+        showBrowserNotification(
+          isEscalation ? `${cat.icon} ${cat.label} Medicines (2nd notice)` : `${cat.icon} ${cat.label} Medicines`,
+          `Did you take: ${names}?`,
+          triggeredItem.remId,
+          { kind: "medicine", mealKey: cat.key, dateKey }
+        );
+        await openMealMedsModal(cat.key, dateKey);
+      }
+      return;
     }
   }
 
@@ -1201,9 +1560,30 @@ async function registerServiceWorker() {
       } else if (action === "taken" && data.med) {
         await markMedicineTaken(data.dateKey, data.med, data.doseIndex, data.scheduledTime);
         renderHome();
-      } else if (action === "skip" && data.med) {
-        await markMedicineSkipped(data.dateKey, data.med, data.doseIndex, data.scheduledTime);
+      } else if ((action === "skip" || action === "missed") && data.med) {
+        await markMedicineMissed(data.dateKey, data.med, data.doseIndex, data.scheduledTime);
         renderHome();
+      } else if (data.mealKey && data.dateKey) {
+        const [medicines, medLogs] = await Promise.all([
+          getAll("medicines"),
+          getByDate("medicineLogs", data.dateKey)
+        ]);
+        const groups = groupDosesByMeal(medicines, medLogs, new Date(), appSettings?.mealTimes);
+        const unmarked = (groups[data.mealKey] || []).filter((it) => !it.log);
+        if (action === "taken") {
+          for (const it of unmarked) {
+            await markMedicineTaken(data.dateKey, it.med, it.doseIndex, it.timeStr, false);
+          }
+          showSuccessAnimation("All Taken");
+          renderHome();
+        } else if (action === "missed" || action === "skip") {
+          for (const it of unmarked) {
+            await markMedicineMissed(data.dateKey, it.med, it.doseIndex, it.timeStr);
+          }
+          renderHome();
+        } else {
+          await openMealMedsModal(data.mealKey, data.dateKey);
+        }
       }
     }
   });
@@ -1227,6 +1607,7 @@ async function init() {
     btn.addEventListener("click", () => showScreen(btn.dataset.screen));
   });
   document.getElementById("btn-open-medicines").addEventListener("click", () => showScreen("medicines"));
+  document.getElementById("btn-fab-add-sugar")?.addEventListener("click", () => openAddSugarScreen("fasting", null));
   document.getElementById("btn-meds-go-settings").addEventListener("click", () => showScreen("settings"));
   document.getElementById("btn-meds-unlock-pin").addEventListener("click", () => {
     openPinModal(() => renderMedicinesScreen());
@@ -1275,9 +1656,33 @@ async function init() {
     }
   });
 
-  // Medicines form
-  document.getElementById("med-times-per-day").addEventListener("change", renderMedTimeInputs);
+  // Fullscreen toggle
+  document.getElementById("btn-fullscreen")?.addEventListener("click", toggleFullscreen);
+  document.getElementById("btn-settings-fullscreen")?.addEventListener("click", toggleFullscreen);
+  document.addEventListener("fullscreenchange", updateFullscreenButtons);
+  document.addEventListener("webkitfullscreenchange", updateFullscreenButtons);
+  updateFullscreenButtons();
+
+  // Medicines form & bulk JSON import
+  document.querySelectorAll(".med-meal-cb").forEach((cb) => {
+    cb.addEventListener("change", renderMedTimeInputs);
+  });
   document.getElementById("med-form").addEventListener("submit", handleMedSubmit);
+  document.getElementById("btn-meds-json-example").addEventListener("click", () => {
+    document.getElementById("meds-json-textarea").value = EXAMPLE_MEDICINES_JSON;
+    document.getElementById("meds-json-status").className = "alert hidden";
+  });
+  document.getElementById("input-meds-json-file").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    document.getElementById("meds-json-textarea").value = text;
+    const statusEl = document.getElementById("meds-json-status");
+    statusEl.className = "alert alert-info";
+    statusEl.textContent = `Loaded "${file.name}". Tap "Add to List" or "Replace All" to save.`;
+  });
+  document.getElementById("btn-meds-json-add").addEventListener("click", () => importMedicinesFromJson(false));
+  document.getElementById("btn-meds-json-replace").addEventListener("click", () => importMedicinesFromJson(true));
 
   // History toggles
   document.getElementById("btn-hist-7").addEventListener("click", () => {
@@ -1486,7 +1891,7 @@ async function init() {
   });
   document.getElementById("btn-rem-skip").addEventListener("click", async () => {
     if (activeReminder?.med) {
-      await markMedicineSkipped(
+      await markMedicineMissed(
         activeReminder.dateKey,
         activeReminder.med,
         activeReminder.doseIndex,
@@ -1552,6 +1957,29 @@ async function init() {
     }
     document.getElementById("meal-modal").classList.remove("open");
     activeMealPrompt = null;
+  });
+
+  // Meal Medicines Check-In modal buttons
+  document.getElementById("btn-meal-meds-all-taken").addEventListener("click", async () => {
+    if (!activeMealMedsContext) return;
+    const { mealKey, dateKey } = activeMealMedsContext;
+    const [medicines, medLogs] = await Promise.all([
+      getAll("medicines"),
+      getByDate("medicineLogs", dateKey)
+    ]);
+    const groups = groupDosesByMeal(medicines, medLogs, new Date(), appSettings?.mealTimes);
+    const unmarked = (groups[mealKey] || []).filter((it) => !it.log);
+    for (const it of unmarked) {
+      await markMedicineTaken(dateKey, it.med, it.doseIndex, it.timeStr, false);
+    }
+    document.getElementById("meal-meds-modal").classList.remove("open");
+    activeMealMedsContext = null;
+    showSuccessAnimation("All Taken");
+    renderHome();
+  });
+  document.getElementById("btn-meal-meds-later").addEventListener("click", () => {
+    document.getElementById("meal-meds-modal").classList.remove("open");
+    activeMealMedsContext = null;
   });
 
   window.addEventListener("online", updateOnlineStatus);

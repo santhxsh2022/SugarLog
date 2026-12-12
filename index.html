@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1d4ed8" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Sugar Log" />
+  <title>Daily Sugar &amp; Medicine Log</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icons/favicon.svg" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <h1 id="header-title">Sugar &amp; Medicine Log</h1>
+    <span id="offline-pill" class="offline-pill hidden">Offline</span>
+  </header>
+
+  <main class="container">
+    <!-- SCREEN 1: HOME (TODAY) -->
+    <section id="screen-home" class="screen active" aria-label="Today">
+      <div id="home-ranges-banner" class="alert alert-yellow hidden"></div>
+      <div id="home-red-alert" class="alert alert-red hidden">
+        Please contact your doctor.
+      </div>
+
+      <h2 id="home-sugar-heading">Today's Sugar</h2>
+      <div id="home-sugar-slots" class="slot-grid"></div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+        <h2 id="home-meds-heading" style="margin:0;">Today's Medicines</h2>
+        <button id="btn-open-medicines" class="btn btn-secondary btn-sm" type="button">Manage</button>
+      </div>
+      <div id="home-meds-list"></div>
+
+      <div style="margin-top:20px;">
+        <button id="btn-home-send-report" class="btn btn-primary btn-block" type="button">
+          Send Today's Report
+        </button>
+      </div>
+    </section>
+
+    <!-- SCREEN 2: ADD SUGAR READING -->
+    <section id="screen-sugar" class="screen" aria-label="Add Sugar Reading">
+      <h2 id="sugar-screen-title">Add Sugar Reading</h2>
+      <div id="sugar-save-feedback" class="alert hidden"></div>
+      <form id="sugar-form" class="card">
+        <div class="form-group">
+          <label for="sugar-value" id="lbl-sugar-value">Sugar Reading (mg/dL)</label>
+          <input id="sugar-value" class="sugar-big-input" type="number" inputmode="numeric" min="10" max="999" required placeholder="e.g. 120" />
+        </div>
+        <div class="form-group">
+          <label for="sugar-slot" id="lbl-sugar-slot">Time Slot</label>
+          <select id="sugar-slot">
+            <option value="fasting">Fasting</option>
+            <option value="afterBreakfast">After Breakfast</option>
+            <option value="afterLunchDinner">After Lunch / Dinner</option>
+            <option value="bedtime">Bedtime</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="sugar-datetime" id="lbl-sugar-datetime">Date &amp; Time</label>
+          <input id="sugar-datetime" type="datetime-local" required />
+        </div>
+        <div class="form-group">
+          <label for="sugar-note" id="lbl-sugar-note">Optional Note</label>
+          <input id="sugar-note" type="text" placeholder="e.g., felt dizzy, ate late" />
+        </div>
+        <div class="btn-row">
+          <button type="submit" id="btn-save-sugar" class="btn btn-primary">Save Reading</button>
+          <button type="button" id="btn-cancel-sugar" class="btn btn-secondary">Cancel</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- SCREEN 3: FOOD LOG -->
+    <section id="screen-food" class="screen" aria-label="Food Log">
+      <h2 id="food-screen-title">Food Log</h2>
+      <form id="food-form" class="card">
+        <div class="form-group">
+          <label for="food-meal-type" id="lbl-meal-type">Meal Type</label>
+          <select id="food-meal-type">
+            <option value="Breakfast">Breakfast</option>
+            <option value="Lunch">Lunch</option>
+            <option value="Dinner">Dinner</option>
+            <option value="Snack">Snack</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="food-time" id="lbl-food-time">Time</label>
+          <input id="food-time" type="time" required />
+        </div>
+        <div class="form-group">
+          <label for="food-desc" id="lbl-food-desc">What did you eat?</label>
+          <input id="food-desc" type="text" required placeholder="e.g., 2 rotis, dal, vegetables" />
+        </div>
+        <div class="form-group">
+          <label for="food-photo" id="lbl-food-photo">Photo (Optional)</label>
+          <input id="food-photo" type="file" accept="image/*" capture="environment" />
+          <img id="food-photo-preview" class="food-thumb hidden" alt="Meal preview" />
+        </div>
+        <button type="submit" id="btn-save-food" class="btn btn-primary btn-block">Save Meal</button>
+      </form>
+
+      <h3 id="today-meals-heading">Today's Meals</h3>
+      <div id="today-meals-list"></div>
+    </section>
+
+    <!-- SCREEN 4: MEDICINES -->
+    <section id="screen-medicines" class="screen" aria-label="Medicines">
+      <h2 id="meds-screen-title">Medicines</h2>
+      <div id="meds-caregiver-lock" class="alert alert-info hidden">
+        <p id="meds-lock-msg" style="margin:0 0 10px;">Turn on Caregiver Mode in Settings to add or edit medicines.</p>
+        <button id="btn-meds-go-settings" class="btn btn-primary btn-sm" type="button">Go to Settings</button>
+      </div>
+
+      <form id="med-form" class="card hidden">
+        <h3 id="add-med-heading" style="margin-top:0;">Add Prescribed Medicine</h3>
+        <div class="form-group">
+          <label for="med-name" id="lbl-med-name">Medicine Name</label>
+          <input id="med-name" type="text" required placeholder="e.g., Metformin" />
+        </div>
+        <div class="form-group">
+          <label for="med-type" id="lbl-med-type">Type</label>
+          <select id="med-type">
+            <option value="tablet">Tablet</option>
+            <option value="insulin">Insulin</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="med-dose" id="lbl-med-dose">Exact Prescribed Dose</label>
+          <input id="med-dose" type="text" required placeholder="e.g., 1 tablet or 10 units" />
+        </div>
+        <div class="form-group">
+          <label for="med-times-per-day" id="lbl-med-times">Times Per Day</label>
+          <select id="med-times-per-day">
+            <option value="1">1 time / day</option>
+            <option value="2">2 times / day</option>
+            <option value="3">3 times / day</option>
+            <option value="4">4 times / day</option>
+          </select>
+        </div>
+        <div id="med-time-inputs"></div>
+        <button type="submit" id="btn-save-med" class="btn btn-primary btn-block">Save Medicine</button>
+      </form>
+
+      <div id="meds-prescribed-list"></div>
+    </section>
+
+    <!-- SCREEN 5: HISTORY -->
+    <section id="screen-history" class="screen" aria-label="History">
+      <h2 id="history-screen-title">History</h2>
+      <div class="seg-group">
+        <button id="btn-hist-7" class="seg-btn active" type="button">Last 7 Days</button>
+        <button id="btn-hist-30" class="seg-btn" type="button">Last 30 Days</button>
+      </div>
+      <div id="history-chart" class="chart-wrap"></div>
+      <h3 id="history-by-day-heading">View Entries by Day</h3>
+      <div id="history-days-list"></div>
+    </section>
+
+    <!-- SCREEN 6: DAILY REPORT -->
+    <section id="screen-report" class="screen" aria-label="Daily Report">
+      <h2 id="report-screen-title">Daily Report</h2>
+      <div class="card">
+        <div class="form-group">
+          <label for="report-date" id="lbl-report-date">Report Date</label>
+          <input id="report-date" type="date" />
+        </div>
+        <div id="report-preview" class="report-preview"></div>
+        <div class="btn-row" style="margin-bottom:10px;">
+          <a id="btn-share-wa" class="btn btn-success" target="_blank" rel="noopener">Share on WhatsApp</a>
+          <a id="btn-share-email" class="btn btn-primary">Send by Email</a>
+        </div>
+        <div class="btn-row">
+          <button id="btn-copy-report" class="btn btn-secondary" type="button">Copy Text</button>
+          <button id="btn-download-pdf" class="btn btn-secondary" type="button">Download PDF</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 7: SETTINGS -->
+    <section id="screen-settings" class="screen" aria-label="Settings">
+      <h2 id="settings-screen-title">Settings</h2>
+      <form id="settings-form">
+        <div class="card">
+          <div class="form-group">
+            <label for="set-patient-name" id="lbl-set-name">Patient Name</label>
+            <input id="set-patient-name" type="text" placeholder="e.g., Ramesh Kumar" />
+          </div>
+          <div class="form-group">
+            <label for="set-whatsapp" id="lbl-set-wa">Hospital WhatsApp Number (with country code)</label>
+            <input id="set-whatsapp" type="tel" placeholder="e.g., 919876543210" />
+          </div>
+          <div class="form-group">
+            <label for="set-email" id="lbl-set-email">Hospital Email</label>
+            <input id="set-email" type="email" placeholder="e.g., clinic@example.com" />
+          </div>
+          <div class="form-group">
+            <label for="set-language" id="lbl-set-lang">Language</label>
+            <select id="set-language"></select>
+          </div>
+          <div class="form-group" style="display:flex; align-items:center; gap:12px;">
+            <input id="set-caregiver" type="checkbox" style="width:28px; height:28px;" />
+            <label for="set-caregiver" id="lbl-set-caregiver" style="margin:0;">Caregiver Mode (allow editing medicines &amp; ranges)</label>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 id="set-ranges-heading" style="margin-top:0;">Doctor's Sugar Ranges (mg/dL)</h3>
+          <p id="set-ranges-help" class="muted">Enter the exact limits your doctor gave. Leave blank if not used. No medical defaults are pre-filled.</p>
+          <div class="form-group">
+            <label for="set-red-low" id="lbl-red-low">Too Low (Red) below</label>
+            <input id="set-red-low" type="number" inputmode="numeric" placeholder="Leave blank or enter doctor's limit" />
+          </div>
+          <div class="form-group">
+            <label for="set-green-min" id="lbl-green-min">In Range (Green) from</label>
+            <input id="set-green-min" type="number" inputmode="numeric" placeholder="Leave blank or enter doctor's limit" />
+          </div>
+          <div class="form-group">
+            <label for="set-green-max" id="lbl-green-max">In Range (Green) up to</label>
+            <input id="set-green-max" type="number" inputmode="numeric" placeholder="Leave blank or enter doctor's limit" />
+          </div>
+          <div class="form-group">
+            <label for="set-red-high" id="lbl-red-high">Too High (Red) above</label>
+            <input id="set-red-high" type="number" inputmode="numeric" placeholder="Leave blank or enter doctor's limit" />
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 id="set-reminders-heading" style="margin-top:0;">Reminders &amp; Alarm</h3>
+          <div id="notif-status-box" class="alert alert-info"></div>
+          <button id="btn-enable-notif" class="btn btn-primary btn-block" type="button" style="margin-bottom:12px;">
+            Enable Browser Notifications
+          </button>
+
+          <div class="form-group" style="display:flex; align-items:center; gap:12px;">
+            <input id="set-alarm-sound" type="checkbox" style="width:28px; height:28px;" />
+            <label for="set-alarm-sound" id="lbl-alarm-sound" style="margin:0;">Play in-app alarm sound</label>
+          </div>
+
+          <div class="btn-row" style="margin-bottom:14px;">
+            <button id="btn-test-sound" class="btn btn-secondary btn-sm" type="button">Test Alarm Sound</button>
+            <button id="btn-test-reminder" class="btn btn-secondary btn-sm" type="button">Test Reminder Popup</button>
+          </div>
+
+          <h4 style="margin:12px 0 8px;">Sugar Check Reminder Times</h4>
+          <div class="form-group">
+            <label for="rem-fasting">Fasting</label>
+            <input id="rem-fasting" type="time" />
+          </div>
+          <div class="form-group">
+            <label for="rem-breakfast">After Breakfast</label>
+            <input id="rem-breakfast" type="time" />
+          </div>
+          <div class="form-group">
+            <label for="rem-lunch">After Lunch / Dinner</label>
+            <input id="rem-lunch" type="time" />
+          </div>
+          <div class="form-group">
+            <label for="rem-bedtime">Bedtime</label>
+            <input id="rem-bedtime" type="time" />
+          </div>
+        </div>
+
+        <button type="submit" id="btn-save-settings" class="btn btn-primary btn-block">Save Settings</button>
+      </form>
+
+      <div class="card" style="margin-top:16px;">
+        <h3 id="set-backup-heading" style="margin-top:0;">Backup &amp; Restore (JSON)</h3>
+        <button id="btn-export-json" class="btn btn-secondary btn-block" type="button" style="margin-bottom:12px;">
+          Export Backup (JSON)
+        </button>
+        <div class="form-group" style="margin-bottom:0;">
+          <label for="input-import-json" id="lbl-import-json">Import Backup (JSON)</label>
+          <input id="input-import-json" type="file" accept="application/json,.json" />
+        </div>
+      </div>
+
+      <div id="settings-disclaimer" class="disclaimer-box">
+        This app only records information. Follow your doctor's instructions for all medicines and doses.
+      </div>
+    </section>
+  </main>
+
+  <!-- BOTTOM NAVIGATION -->
+  <nav class="bottom-nav" aria-label="Main Navigation">
+    <button class="nav-btn active" data-screen="home" type="button">
+      <span class="nav-icon" aria-hidden="true">🏠</span>
+      <span data-i18n="navToday">Today</span>
+    </button>
+    <button class="nav-btn" data-screen="food" type="button">
+      <span class="nav-icon" aria-hidden="true">🍽️</span>
+      <span data-i18n="navFood">Food</span>
+    </button>
+    <button class="nav-btn" data-screen="history" type="button">
+      <span class="nav-icon" aria-hidden="true">📈</span>
+      <span data-i18n="navHistory">History</span>
+    </button>
+    <button class="nav-btn" data-screen="report" type="button">
+      <span class="nav-icon" aria-hidden="true">📄</span>
+      <span data-i18n="navReport">Report</span>
+    </button>
+    <button class="nav-btn" data-screen="settings" type="button">
+      <span class="nav-icon" aria-hidden="true">⚙️</span>
+      <span data-i18n="navSettings">Settings</span>
+    </button>
+  </nav>
+
+  <!-- REMINDER MODAL -->
+  <div id="reminder-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="rem-modal-title">
+    <div class="modal-card">
+      <h2 id="rem-modal-title" style="margin-top:0;">Reminder</h2>
+      <p id="rem-modal-body" style="font-size:22px; font-weight:700;"></p>
+      <div class="btn-row">
+        <button id="btn-rem-snooze" class="btn btn-warning" type="button">Snooze 10 min</button>
+        <button id="btn-rem-dismiss" class="btn btn-primary" type="button">OK / Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

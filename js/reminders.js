@@ -1,9 +1,21 @@
 /**
- * Reminders, browser notifications, 10-minute snooze, and Web Audio alarm sound.
+ * Reminders, browser notifications with actions, 10-min snooze,
+ * 15-min missed-dose escalation, smart meal timing, and Web Audio alarm.
  */
 
 const SNOOZE_STORAGE_KEY = "sugar_log_snoozes_v1";
 const FIRED_STORAGE_KEY = "sugar_log_fired_v1";
+const ESCALATION_STORAGE_KEY = "sugar_log_escalation_v2";
+
+export function triggerHaptic(pattern = 18) {
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate(pattern);
+    }
+  } catch {
+    // ignore on unsupported devices
+  }
+}
 
 export function getNotificationStatus() {
   if (typeof window === "undefined" || !("Notification" in window)) {
@@ -79,6 +91,9 @@ export function dismissReminderForToday(reminderId, dateKey) {
   const snoozes = loadMap(SNOOZE_STORAGE_KEY);
   delete snoozes[reminderId];
   saveMap(SNOOZE_STORAGE_KEY, snoozes);
+  const esc = loadMap(ESCALATION_STORAGE_KEY);
+  delete esc[reminderId];
+  saveMap(ESCALATION_STORAGE_KEY, esc);
 }
 
 export function isReminderActiveNow(reminderId, scheduledHHMM, nowDate, dateKey) {
@@ -92,19 +107,113 @@ export function isReminderActiveNow(reminderId, scheduledHHMM, nowDate, dateKey)
     if (Date.now() < snoozes[reminderId]) {
       return false; // still snoozed
     }
-    // Snooze expired -> fire now!
     return true;
   }
 
   const [hh, mm] = scheduledHHMM.split(":").map(Number);
   const schedMins = hh * 60 + mm;
   const nowMins = nowDate.getHours() * 60 + nowDate.getMinutes();
-  // Fire if within [scheduled, scheduled + 60 min]
   return nowMins >= schedMins && nowMins <= schedMins + 60;
 }
 
-export async function showBrowserNotification(title, body, reminderId) {
+/**
+ * Missed-dose escalation:
+ * - Phase 1 fires at scheduled time (within 60-min window)
+ * - Phase 2 repeats 15 minutes after Phase 1 if still not taken/dismissed
+ */
+export function evaluateEscalationReminder(reminderId, scheduledHHMM, nowDate, dateKey) {
+  if (!scheduledHHMM || !/^\d{2}:\d{2}$/.test(scheduledHHMM)) return null;
+
+  const fired = loadMap(FIRED_STORAGE_KEY);
+  if (fired[reminderId] === dateKey) return null;
+
+  const snoozes = loadMap(SNOOZE_STORAGE_KEY);
+  if (snoozes[reminderId]) {
+    if (nowDate.getTime() < snoozes[reminderId]) return null;
+    // Snooze expired -> fire
+    delete snoozes[reminderId];
+    saveMap(SNOOZE_STORAGE_KEY, snoozes);
+    return { phase: 1, isEscalation: false };
+  }
+
+  const [hh, mm] = scheduledHHMM.split(":").map(Number);
+  const schedMins = hh * 60 + mm;
+  const nowMins = nowDate.getHours() * 60 + nowDate.getMinutes();
+  if (nowMins < schedMins || nowMins > schedMins + 60) return null;
+
+  const esc = loadMap(ESCALATION_STORAGE_KEY);
+  const entry = esc[reminderId];
+  if (!entry || entry.dateKey !== dateKey) {
+    return { phase: 1, isEscalation: false };
+  }
+  if (entry.phase === 1 && nowDate.getTime() >= entry.firstFiredAt + 15 * 60 * 1000) {
+    return { phase: 2, isEscalation: true };
+  }
+  return null;
+}
+
+export function recordEscalationFired(reminderId, dateKey, phase, nowTs = Date.now()) {
+  const esc = loadMap(ESCALATION_STORAGE_KEY);
+  const existing = esc[reminderId];
+  esc[reminderId] = {
+    dateKey,
+    phase,
+    firstFiredAt: existing && existing.dateKey === dateKey ? existing.firstFiredAt : nowTs
+  };
+  saveMap(ESCALATION_STORAGE_KEY, esc);
+}
+
+export function addMinutesToHHMM(hhmm, minutesToAdd) {
+  if (!hhmm || !/^\d{2}:\d{2}$/.test(hhmm)) return "12:00";
+  const [hh, mm] = hhmm.split(":").map(Number);
+  const total = Math.min(23 * 60 + 59, Math.max(0, hh * 60 + mm + Number(minutesToAdd || 0)));
+  const nh = String(Math.floor(total / 60)).padStart(2, "0");
+  const nm = String(total % 60).padStart(2, "0");
+  return `${nh}:${nm}`;
+}
+
+export function getEffectiveSugarReminderTimes(settings, mealPromptsToday = []) {
+  const base = settings?.sugarReminderTimes || {};
+  const result = {
+    fasting: base.fasting || "07:30",
+    afterBreakfast: base.afterBreakfast || "10:30",
+    afterLunchDinner: base.afterLunchDinner || "15:00",
+    bedtime: base.bedtime || "22:00"
+  };
+
+  const bf = mealPromptsToday.find((p) => p.mealType === "Breakfast");
+  if (bf) {
+    if (bf.status === "skipped") result.afterBreakfast = null;
+    else if (bf.status === "eaten" && bf.checkSugarAt) result.afterBreakfast = bf.checkSugarAt;
+  }
+
+  const lunch = mealPromptsToday.find((p) => p.mealType === "Lunch");
+  const dinner = mealPromptsToday.find((p) => p.mealType === "Dinner");
+  if (dinner && dinner.status === "eaten" && dinner.checkSugarAt) {
+    result.afterLunchDinner = dinner.checkSugarAt;
+  } else if (lunch && lunch.status === "eaten" && lunch.checkSugarAt) {
+    result.afterLunchDinner = lunch.checkSugarAt;
+  } else if (lunch?.status === "skipped" && dinner?.status === "skipped") {
+    result.afterLunchDinner = null;
+  }
+
+  return result;
+}
+
+export async function showBrowserNotification(title, body, reminderId, meta = {}) {
   if (getNotificationStatus() !== "granted") return false;
+  const actions =
+    meta.kind === "medicine"
+      ? [
+          { action: "taken", title: "Taken" },
+          { action: "snooze", title: "Snooze 10 min" },
+          { action: "skip", title: "Skip" }
+        ]
+      : [
+          { action: "snooze", title: "Snooze 10 min" },
+          { action: "dismiss", title: "OK" }
+        ];
+
   try {
     if ("serviceWorker" in navigator) {
       const reg = await navigator.serviceWorker.getRegistration();
@@ -115,11 +224,8 @@ export async function showBrowserNotification(title, body, reminderId) {
           badge: "./icons/icon-192.png",
           tag: reminderId,
           renotify: true,
-          data: { reminderId },
-          actions: [
-            { action: "snooze", title: "Snooze 10 min" },
-            { action: "dismiss", title: "OK" }
-          ]
+          data: { reminderId, ...meta },
+          actions
         });
         return true;
       }

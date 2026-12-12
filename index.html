@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#1d4ed8" />
+  <meta name="theme-color" content="#0f766e" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Sugar Log" />
@@ -19,9 +19,38 @@
     <span id="offline-pill" class="offline-pill hidden">Offline</span>
   </header>
 
+  <div id="update-banner" class="top-banner update-banner hidden" role="button" tabindex="0">
+    <span>Update available, tap to refresh</span>
+    <span>↻</span>
+  </div>
+
+  <div id="due-now-banner" class="top-banner due-banner hidden" role="status">
+    <span id="due-now-text">Due now</span>
+    <button id="btn-due-banner-go" class="btn btn-primary btn-sm" type="button">View</button>
+  </div>
+
+  <div id="backup-weekly-banner" class="top-banner due-banner hidden" role="status">
+    <span>Weekly reminder: Back up your data</span>
+    <button id="btn-backup-banner-go" class="btn btn-primary btn-sm" type="button">Backup</button>
+  </div>
+
   <main class="container">
     <!-- SCREEN 1: HOME (TODAY) -->
     <section id="screen-home" class="screen active" aria-label="Today">
+      <div class="hero-card">
+        <div style="flex:1;">
+          <div id="home-greeting" class="greeting-text">Good morning</div>
+          <div id="home-progress-sub" class="muted">0/4 readings · 0/0 medicines</div>
+        </div>
+        <div class="progress-ring-wrap" aria-label="Daily progress">
+          <svg viewBox="0 0 100 100" width="96" height="96">
+            <circle class="progress-ring-bg" cx="50" cy="50" r="40"></circle>
+            <circle id="progress-ring-fg" class="progress-ring-fg" cx="50" cy="50" r="40" stroke-dasharray="251.33" stroke-dashoffset="251.33"></circle>
+          </svg>
+          <div id="progress-ring-pct" class="progress-ring-label">0%</div>
+        </div>
+      </div>
+
       <div id="home-ranges-banner" class="alert alert-yellow hidden"></div>
       <div id="home-red-alert" class="alert alert-red hidden">
         Please contact your doctor.
@@ -152,7 +181,10 @@
 
     <!-- SCREEN 5: HISTORY -->
     <section id="screen-history" class="screen" aria-label="History">
-      <h2 id="history-screen-title">History</h2>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
+        <h2 id="history-screen-title" style="margin:0;">History</h2>
+        <button id="btn-history-open-report" class="btn btn-secondary btn-sm" type="button">Reports</button>
+      </div>
       <div class="seg-group">
         <button id="btn-hist-7" class="seg-btn active" type="button">Last 7 Days</button>
         <button id="btn-hist-30" class="seg-btn" type="button">Last 30 Days</button>
@@ -162,11 +194,15 @@
       <div id="history-days-list"></div>
     </section>
 
-    <!-- SCREEN 6: DAILY REPORT -->
-    <section id="screen-report" class="screen" aria-label="Daily Report">
-      <h2 id="report-screen-title">Daily Report</h2>
+    <!-- SCREEN 6: REPORT (DAILY & WEEKLY) -->
+    <section id="screen-report" class="screen" aria-label="Reports">
+      <h2 id="report-screen-title">Reports</h2>
+      <div class="seg-group">
+        <button id="btn-rep-daily" class="seg-btn active" type="button">Daily Report</button>
+        <button id="btn-rep-weekly" class="seg-btn" type="button">Weekly Summary</button>
+      </div>
       <div class="card">
-        <div class="form-group">
+        <div id="report-date-group" class="form-group">
           <label for="report-date" id="lbl-report-date">Report Date</label>
           <input id="report-date" type="date" />
         </div>
@@ -231,8 +267,11 @@
         </div>
 
         <div class="card">
-          <h3 id="set-reminders-heading" style="margin-top:0;">Reminders &amp; Alarm</h3>
+          <h3 id="set-reminders-heading" style="margin-top:0;">Reminders &amp; Meal Times</h3>
           <div id="notif-status-box" class="alert alert-info"></div>
+          <div class="alert alert-yellow" style="font-size:18px;">
+            Note: For insulin, also set a phone alarm as a backup.
+          </div>
           <button id="btn-enable-notif" class="btn btn-primary btn-block" type="button" style="margin-bottom:12px;">
             Enable Browser Notifications
           </button>
@@ -244,20 +283,39 @@
 
           <div class="btn-row" style="margin-bottom:14px;">
             <button id="btn-test-sound" class="btn btn-secondary btn-sm" type="button">Test Alarm Sound</button>
-            <button id="btn-test-reminder" class="btn btn-secondary btn-sm" type="button">Test Reminder Popup</button>
+            <button id="btn-test-reminder" class="btn btn-secondary btn-sm" type="button">Test Reminder</button>
+            <button id="btn-test-meal-prompt" class="btn btn-secondary btn-sm" type="button">Test Meal Prompt</button>
           </div>
 
-          <h4 style="margin:12px 0 8px;">Sugar Check Reminder Times</h4>
+          <h4 style="margin:12px 0 8px;">Meal Check-In Times</h4>
+          <div class="form-group">
+            <label for="meal-time-breakfast">Breakfast</label>
+            <input id="meal-time-breakfast" type="time" />
+          </div>
+          <div class="form-group">
+            <label for="meal-time-lunch">Lunch</label>
+            <input id="meal-time-lunch" type="time" />
+          </div>
+          <div class="form-group">
+            <label for="meal-time-dinner">Dinner</label>
+            <input id="meal-time-dinner" type="time" />
+          </div>
+          <div class="form-group">
+            <label for="post-meal-gap">Post-meal sugar check gap (minutes)</label>
+            <input id="post-meal-gap" type="number" inputmode="numeric" min="30" max="240" />
+          </div>
+
+          <h4 style="margin:12px 0 8px;">Fixed Sugar Check Reminder Times</h4>
           <div class="form-group">
             <label for="rem-fasting">Fasting</label>
             <input id="rem-fasting" type="time" />
           </div>
           <div class="form-group">
-            <label for="rem-breakfast">After Breakfast</label>
+            <label for="rem-breakfast">After Breakfast (if no meal check-in)</label>
             <input id="rem-breakfast" type="time" />
           </div>
           <div class="form-group">
-            <label for="rem-lunch">After Lunch / Dinner</label>
+            <label for="rem-lunch">After Lunch / Dinner (if no meal check-in)</label>
             <input id="rem-lunch" type="time" />
           </div>
           <div class="form-group">
@@ -270,12 +328,14 @@
       </form>
 
       <div class="card" style="margin-top:16px;">
-        <h3 id="set-backup-heading" style="margin-top:0;">Backup &amp; Restore (JSON)</h3>
-        <button id="btn-export-json" class="btn btn-secondary btn-block" type="button" style="margin-bottom:12px;">
-          Export Backup (JSON)
+        <h3 id="set-backup-heading" style="margin-top:0;">Data Safety &amp; Backup (JSON)</h3>
+        <p class="muted" style="margin-top:0;">All data stays on this phone. No data goes to any server.</p>
+        <p id="last-backup-label" style="font-weight:800;">Last backed up: Never</p>
+        <button id="btn-export-json" class="btn btn-primary btn-block" type="button" style="margin-bottom:12px;">
+          One-Tap Backup (Share / Save JSON)
         </button>
         <div class="form-group" style="margin-bottom:0;">
-          <label for="input-import-json" id="lbl-import-json">Import Backup (JSON)</label>
+          <label for="input-import-json" id="lbl-import-json">Restore from Backup (JSON)</label>
           <input id="input-import-json" type="file" accept="application/json,.json" />
         </div>
       </div>
@@ -286,7 +346,7 @@
     </section>
   </main>
 
-  <!-- BOTTOM NAVIGATION -->
+  <!-- BOTTOM NAVIGATION: Today, Food, Medicines, History, Settings -->
   <nav class="bottom-nav" aria-label="Main Navigation">
     <button class="nav-btn active" data-screen="home" type="button">
       <span class="nav-icon" aria-hidden="true">🏠</span>
@@ -296,13 +356,13 @@
       <span class="nav-icon" aria-hidden="true">🍽️</span>
       <span data-i18n="navFood">Food</span>
     </button>
+    <button class="nav-btn" data-screen="medicines" type="button">
+      <span class="nav-icon" aria-hidden="true">💊</span>
+      <span>Medicines</span>
+    </button>
     <button class="nav-btn" data-screen="history" type="button">
       <span class="nav-icon" aria-hidden="true">📈</span>
       <span data-i18n="navHistory">History</span>
-    </button>
-    <button class="nav-btn" data-screen="report" type="button">
-      <span class="nav-icon" aria-hidden="true">📄</span>
-      <span data-i18n="navReport">Report</span>
     </button>
     <button class="nav-btn" data-screen="settings" type="button">
       <span class="nav-icon" aria-hidden="true">⚙️</span>
@@ -316,9 +376,41 @@
       <h2 id="rem-modal-title" style="margin-top:0;">Reminder</h2>
       <p id="rem-modal-body" style="font-size:22px; font-weight:700;"></p>
       <div class="btn-row">
+        <button id="btn-rem-taken" class="btn btn-success hidden" type="button">Taken</button>
         <button id="btn-rem-snooze" class="btn btn-warning" type="button">Snooze 10 min</button>
+        <button id="btn-rem-skip" class="btn btn-secondary hidden" type="button">Skip</button>
         <button id="btn-rem-dismiss" class="btn btn-primary" type="button">OK / Done</button>
       </div>
+    </div>
+  </div>
+
+  <!-- SMART MEAL PROMPT MODAL -->
+  <div id="meal-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="meal-modal-title">
+    <div class="modal-card">
+      <h2 id="meal-modal-title" style="margin-top:0;">Did you have Breakfast?</h2>
+      <p class="muted" id="meal-modal-sub">We will remind you to check sugar 2 hours after your meal.</p>
+      <div id="meal-diff-time-box" class="form-group hidden">
+        <label for="meal-diff-time-input">What time did you eat?</label>
+        <input id="meal-diff-time-input" type="time" />
+        <button id="btn-meal-diff-confirm" class="btn btn-primary btn-block" type="button" style="margin-top:10px;">Confirm Meal Time</button>
+      </div>
+      <div class="btn-row" id="meal-modal-actions">
+        <button id="btn-meal-yes-now" class="btn btn-success" type="button">Yes, just now</button>
+        <button id="btn-meal-yes-diff" class="btn btn-primary" type="button">Yes, at a different time</button>
+        <button id="btn-meal-not-yet" class="btn btn-warning" type="button">Not yet</button>
+        <button id="btn-meal-skipped" class="btn btn-secondary" type="button">Skipped</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SUCCESS CHECKMARK OVERLAY -->
+  <div id="success-overlay" class="success-overlay" aria-hidden="true">
+    <div class="success-badge">
+      <svg width="56" height="56" viewBox="0 0 56 56" fill="none">
+        <circle cx="28" cy="28" r="25" stroke="#ffffff" stroke-width="4" />
+        <path d="M16 29l8 8 16-17" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <span id="success-overlay-text" style="font-size:20px; font-weight:800;">Saved</span>
     </div>
   </div>
 

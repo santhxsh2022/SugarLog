@@ -7,7 +7,7 @@ const STATUS_COLORS = {
   green: "#15803d",
   yellow: "#ca8a04",
   red: "#b91c1c",
-  neutral: "#1d4ed8"
+  neutral: "#0f766e"
 };
 
 export function renderSugarChartSvg(readings, ranges) {
@@ -77,7 +77,7 @@ export function renderSugarChartSvg(readings, ranges) {
     <svg viewBox="0 0 ${width} ${height}" width="100%" height="auto" role="img" aria-label="Sugar readings line chart">
       ${rangeBand}
       ${gridLines}
-      <polyline fill="none" stroke="#1d4ed8" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round" points="${pointsAttr}"/>
+      <polyline class="chart-line-anim" fill="none" stroke="#0f766e" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round" points="${pointsAttr}"/>
       ${circles}
       <text x="${padLeft}" y="${height - 10}" text-anchor="start" font-size="14" font-weight="700" fill="#334155">${firstLabel}</text>
       ${sorted.length > 1 ? `<text x="${width - padRight}" y="${height - 10}" text-anchor="end" font-size="14" font-weight="700" fill="#334155">${lastLabel}</text>` : ""}

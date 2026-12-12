@@ -1,13 +1,15 @@
 /**
- * Local-only IndexedDB storage layer.
+ * Local-only IndexedDB storage layer (Schema v2 with v1 -> v2 migration).
  * No backend, no login. All data stays on the user's device.
  */
 
-const DB_NAME = "elderly_diabetes_pwa_db";
-const DB_VERSION = 1;
+export const DB_NAME = "elderly_diabetes_pwa_db";
+export const DB_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 export const DEFAULT_SETTINGS = {
   id: "app",
+  schemaVersion: CURRENT_SCHEMA_VERSION,
   patientName: "",
   hospitalWhatsApp: "",
   hospitalEmail: "",
@@ -26,8 +28,56 @@ export const DEFAULT_SETTINGS = {
     afterBreakfast: "10:30",
     afterLunchDinner: "15:00",
     bedtime: "22:00"
-  }
+  },
+  // Smart meal flow settings
+  mealTimes: {
+    Breakfast: "08:30",
+    Lunch: "13:00",
+    Dinner: "20:00"
+  },
+  postMealGapMinutes: 120,
+  lastBackupAt: null,
+  lastBackupReminderAt: null
 };
+
+/**
+ * Migrates v1 (or partial) settings to v2 without overwriting existing user data.
+ */
+export function migrateSettings(saved) {
+  if (!saved || typeof saved !== "object") {
+    return structuredClone(DEFAULT_SETTINGS);
+  }
+  return {
+    ...structuredClone(DEFAULT_SETTINGS),
+    ...saved,
+    id: "app",
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    ranges: {
+      ...DEFAULT_SETTINGS.ranges,
+      ...(saved.ranges || {})
+    },
+    sugarReminderTimes: {
+      ...DEFAULT_SETTINGS.sugarReminderTimes,
+      ...(saved.sugarReminderTimes || {})
+    },
+    mealTimes: {
+      ...DEFAULT_SETTINGS.mealTimes,
+      ...(saved.mealTimes || {})
+    },
+    postMealGapMinutes:
+      typeof saved.postMealGapMinutes === "number" && saved.postMealGapMinutes > 0
+        ? saved.postMealGapMinutes
+        : DEFAULT_SETTINGS.postMealGapMinutes
+  };
+}
+
+export function normalizeFoodLog(item) {
+  if (!item) return item;
+  return {
+    ...item,
+    status: item.status || "eaten"
+  };
+}
 
 export function evaluateSugarStatus(value, ranges) {
   if (!ranges || typeof value !== "number" || Number.isNaN(value)) {
@@ -58,6 +108,9 @@ function openDb() {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (event) => {
       const db = event.target.result;
+      const tx = event.target.transaction;
+      const oldVersion = event.oldVersion || 0;
+
       if (!db.objectStoreNames.contains("sugarLogs")) {
         const s = db.createObjectStore("sugarLogs", { keyPath: "id" });
         s.createIndex("dateKey", "dateKey", { unique: false });
@@ -75,6 +128,22 @@ function openDb() {
       }
       if (!db.objectStoreNames.contains("settings")) {
         db.createObjectStore("settings", { keyPath: "id" });
+      }
+      // v2 store for smart meal prompts & dynamic post-meal sugar checks
+      if (!db.objectStoreNames.contains("mealPrompts")) {
+        const s = db.createObjectStore("mealPrompts", { keyPath: "id" });
+        s.createIndex("dateKey", "dateKey", { unique: false });
+      }
+
+      // Migrate v1 -> v2 settings in-place without losing any data
+      if (oldVersion > 0 && oldVersion < 2 && tx) {
+        const settingsStore = tx.objectStore("settings");
+        const getReq = settingsStore.get("app");
+        getReq.onsuccess = () => {
+          if (getReq.result) {
+            settingsStore.put(migrateSettings(getReq.result));
+          }
+        };
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -115,7 +184,8 @@ export async function getAll(storeName) {
   try {
     const tx = db.transaction(storeName, "readonly");
     const store = tx.objectStore(storeName);
-    return await reqToPromise(store.getAll());
+    const rows = await reqToPromise(store.getAll());
+    return storeName === "foodLogs" ? rows.map(normalizeFoodLog) : rows;
   } finally {
     db.close();
   }
@@ -127,7 +197,8 @@ export async function getByDate(storeName, dateKey) {
     const tx = db.transaction(storeName, "readonly");
     const store = tx.objectStore(storeName);
     const idx = store.index("dateKey");
-    return await reqToPromise(idx.getAll(dateKey));
+    const rows = await reqToPromise(idx.getAll(dateKey));
+    return storeName === "foodLogs" ? rows.map(normalizeFoodLog) : rows;
   } finally {
     db.close();
   }
@@ -147,42 +218,30 @@ export async function getSettings() {
     const tx = db.transaction("settings", "readonly");
     const store = tx.objectStore("settings");
     const saved = await reqToPromise(store.get("app"));
-    if (!saved) {
-      return structuredClone(DEFAULT_SETTINGS);
-    }
-    return {
-      ...structuredClone(DEFAULT_SETTINGS),
-      ...saved,
-      ranges: {
-        ...DEFAULT_SETTINGS.ranges,
-        ...(saved.ranges || {})
-      },
-      sugarReminderTimes: {
-        ...DEFAULT_SETTINGS.sugarReminderTimes,
-        ...(saved.sugarReminderTimes || {})
-      }
-    };
+    return migrateSettings(saved);
   } finally {
     db.close();
   }
 }
 
 export async function saveSettings(settings) {
-  return putItem("settings", { ...settings, id: "app" });
+  return putItem("settings", migrateSettings(settings));
 }
 
 export async function exportAllData() {
-  const [sugarLogs, foodLogs, medicines, medicineLogs, settings] = await Promise.all([
+  const [sugarLogs, foodLogs, medicines, medicineLogs, mealPrompts, settings] = await Promise.all([
     getAll("sugarLogs"),
     getAll("foodLogs"),
     getAll("medicines"),
     getAll("medicineLogs"),
+    getAll("mealPrompts"),
     getSettings()
   ]);
   return {
     exportedAt: new Date().toISOString(),
-    version: 1,
-    data: { sugarLogs, foodLogs, medicines, medicineLogs, settings }
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    version: CURRENT_SCHEMA_VERSION,
+    data: { sugarLogs, foodLogs, medicines, medicineLogs, mealPrompts, settings }
   };
 }
 
@@ -191,7 +250,7 @@ export async function importAllData(payload) {
   if (!data || typeof data !== "object") {
     throw new Error("Invalid backup file.");
   }
-  const stores = ["sugarLogs", "foodLogs", "medicines", "medicineLogs"];
+  const stores = ["sugarLogs", "foodLogs", "medicines", "medicineLogs", "mealPrompts"];
   const db = await openDb();
   try {
     await new Promise((resolve, reject) => {
@@ -201,11 +260,13 @@ export async function importAllData(payload) {
         os.clear();
         const items = Array.isArray(data[s]) ? data[s] : [];
         for (const item of items) {
-          if (item && item.id) os.put(item);
+          if (item && item.id) {
+            os.put(s === "foodLogs" ? normalizeFoodLog(item) : item);
+          }
         }
       }
       if (data.settings) {
-        tx.objectStore("settings").put({ ...data.settings, id: "app" });
+        tx.objectStore("settings").put(migrateSettings(data.settings));
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
@@ -213,4 +274,15 @@ export async function importAllData(payload) {
   } finally {
     db.close();
   }
+}
+
+export async function requestPersistentStorage() {
+  try {
+    if (typeof navigator !== "undefined" && navigator.storage && navigator.storage.persist) {
+      return await navigator.storage.persist();
+    }
+  } catch {
+    // ignore
+  }
+  return false;
 }

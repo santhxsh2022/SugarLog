@@ -1,12 +1,14 @@
 :root {
-  --bg: #f1f5f9;
+  --bg: #f4f7f6;
   --surface: #ffffff;
+  --surface-subtle: #f8fafc;
   --text: #0f172a;
   --text-muted: #334155;
-  --border: #94a3b8;
+  --border: #cbd5e1;
   --border-strong: #1e293b;
-  --primary: #1d4ed8;
-  --primary-dark: #1e40af;
+  --primary: #0f766e;
+  --primary-dark: #115e59;
+  --primary-soft: #ccfbf1;
   --primary-text: #ffffff;
 
   --green-bg: #dcfce7;
@@ -21,8 +23,47 @@
   --red-border: #b91c1c;
   --red-text: #7f1d1d;
 
-  --radius: 16px;
-  --nav-height: 78px;
+  --info-bg: #ecfeff;
+  --info-border: #0e7490;
+  --info-text: #164e63;
+
+  --shadow: 0 4px 14px rgba(15, 23, 42, 0.07);
+  --radius: 18px;
+  --nav-height: 80px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b1215;
+    --surface: #131f24;
+    --surface-subtle: #19282e;
+    --text: #f8fafc;
+    --text-muted: #cbd5e1;
+    --border: #334155;
+    --border-strong: #94a3b8;
+    --primary: #0d9488;
+    --primary-dark: #0f766e;
+    --primary-soft: #134e4a;
+    --primary-text: #ffffff;
+
+    --green-bg: #052e16;
+    --green-border: #4ade80;
+    --green-text: #dcfce7;
+
+    --yellow-bg: #422006;
+    --yellow-border: #facc15;
+    --yellow-text: #fef9c3;
+
+    --red-bg: #450a0a;
+    --red-border: #f87171;
+    --red-text: #fee2e2;
+
+    --info-bg: #083344;
+    --info-border: #22d3ee;
+    --info-text: #cffafe;
+
+    --shadow: 0 4px 16px rgba(0, 0, 0, 0.38);
+  }
 }
 
 * {
@@ -41,13 +82,13 @@ html, body {
 }
 
 body {
-  padding-bottom: calc(var(--nav-height) + env(safe-area-inset-bottom, 16px) + 20px);
+  padding-bottom: calc(var(--nav-height) + env(safe-area-inset-bottom, 16px) + 24px);
 }
 
 .app-header {
   position: sticky;
   top: 0;
-  z-index: 20;
+  z-index: 25;
   background: var(--primary);
   color: var(--primary-text);
   padding: 14px 16px;
@@ -55,12 +96,12 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
 }
 
 .app-header h1 {
   margin: 0;
-  font-size: 24px;
+  font-size: 23px;
   font-weight: 800;
   line-height: 1.2;
 }
@@ -70,9 +111,35 @@ body {
   color: #713f12;
   font-size: 15px;
   font-weight: 800;
-  padding: 4px 10px;
+  padding: 4px 12px;
   border-radius: 999px;
   border: 2px solid #a16207;
+}
+
+.top-banner {
+  max-width: 600px;
+  margin: 10px auto 0;
+  padding: 12px 16px;
+  border-radius: 14px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  box-shadow: var(--shadow);
+}
+
+.update-banner {
+  background: var(--primary);
+  color: #ffffff;
+  border: 2px solid #ffffff;
+  cursor: pointer;
+}
+
+.due-banner {
+  background: var(--yellow-bg);
+  color: var(--yellow-text);
+  border: 3px solid var(--yellow-border);
 }
 
 .container {
@@ -87,6 +154,18 @@ body {
 
 .screen.active {
   display: block;
+  animation: screenIn 0.22s ease-out;
+}
+
+@keyframes screenIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 h2 {
@@ -107,8 +186,14 @@ h3 {
   background: var(--surface);
   border: 2px solid var(--border);
   border-radius: var(--radius);
-  padding: 16px;
-  margin-bottom: 14px;
+  padding: 18px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow);
+  transition: transform 0.12s ease;
+}
+
+.card-interactive:active {
+  transform: scale(0.985);
 }
 
 .card-title {
@@ -122,23 +207,82 @@ h3 {
   font-size: 18px;
 }
 
-/* Sugar Slot Grid on Home */
+/* Hero Greeting + Progress Ring */
+.hero-card {
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: 20px;
+  padding: 18px;
+  margin-bottom: 18px;
+  box-shadow: var(--shadow);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.greeting-text {
+  font-size: 25px;
+  font-weight: 800;
+  margin: 0 0 4px;
+}
+
+.progress-ring-wrap {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  flex-shrink: 0;
+}
+
+.progress-ring-bg {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 10;
+}
+
+.progress-ring-fg {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 10;
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  transform-origin: 50% 50%;
+  transition: stroke-dashoffset 0.6s ease-out;
+}
+
+.progress-ring-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 19px;
+  font-weight: 900;
+}
+
+/* Sugar Slot Grid */
 .slot-grid {
   display: grid;
   grid-template-columns: 1fr;
   gap: 12px;
-  margin-bottom: 18px;
+  margin-bottom: 20px;
 }
 
 .slot-card {
   background: var(--surface);
-  border: 3px solid var(--border);
+  border: 2px solid var(--border);
   border-radius: var(--radius);
   padding: 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  box-shadow: var(--shadow);
+  transition: transform 0.12s ease;
+}
+
+.slot-card:active {
+  transform: scale(0.985);
 }
 
 .slot-card.status-green {
@@ -196,6 +340,11 @@ h3 {
   text-decoration: none;
   text-align: center;
   line-height: 1.2;
+  transition: transform 0.1s ease, background-color 0.15s ease;
+}
+
+.btn:active {
+  transform: scale(0.97);
 }
 
 .btn:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
@@ -213,7 +362,7 @@ h3 {
 }
 
 .btn-secondary {
-  background: #ffffff;
+  background: var(--surface);
   color: var(--text);
   border-color: var(--border-strong);
 }
@@ -280,7 +429,7 @@ textarea {
   font-size: 21px;
   font-family: inherit;
   color: var(--text);
-  background: #ffffff;
+  background: var(--surface-subtle);
   border: 2px solid var(--border-strong);
   border-radius: 12px;
 }
@@ -326,9 +475,9 @@ textarea {
 }
 
 .alert-info {
-  background: #eff6ff;
-  border-color: #1d4ed8;
-  color: #1e3a8a;
+  background: var(--info-bg);
+  border-color: var(--info-border);
+  color: var(--info-text);
 }
 
 /* Medicine Cards */
@@ -342,12 +491,13 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  box-shadow: var(--shadow);
 }
 
 .med-item.med-due {
-  border-color: #1d4ed8;
+  border-color: var(--primary);
   border-width: 3px;
-  background: #eff6ff;
+  background: var(--primary-soft);
 }
 
 .med-item.med-missed {
@@ -370,13 +520,13 @@ textarea {
   border: 2px solid;
 }
 
-.badge-due { background: #dbeafe; color: #1e40af; border-color: #1d4ed8; }
-.badge-missed { background: #fee2e2; color: #7f1d1d; border-color: #b91c1c; }
-.badge-taken { background: #dcfce7; color: #14532d; border-color: #15803d; }
+.badge-due { background: var(--primary); color: #ffffff; border-color: var(--primary-dark); }
+.badge-missed { background: var(--red-bg); color: var(--red-text); border-color: var(--red-border); }
+.badge-taken { background: var(--green-bg); color: var(--green-text); border-color: var(--green-border); }
 
 /* Report box */
 .report-preview {
-  background: #f8fafc;
+  background: var(--surface-subtle);
   border: 2px solid var(--border-strong);
   border-radius: 12px;
   padding: 16px;
@@ -387,7 +537,6 @@ textarea {
   margin-bottom: 14px;
 }
 
-/* Photo thumbnail */
 .food-thumb {
   width: 100%;
   max-height: 220px;
@@ -399,12 +548,25 @@ textarea {
 
 /* Chart */
 .chart-wrap {
-  background: #ffffff;
+  background: var(--surface);
   border: 2px solid var(--border);
   border-radius: var(--radius);
   padding: 12px;
   margin-bottom: 16px;
   overflow-x: auto;
+  box-shadow: var(--shadow);
+}
+
+.chart-line-anim {
+  stroke-dasharray: 2000;
+  stroke-dashoffset: 2000;
+  animation: drawChartLine 0.9s ease-out forwards;
+}
+
+@keyframes drawChartLine {
+  to {
+    stroke-dashoffset: 0;
+  }
 }
 
 /* Segmented toggle */
@@ -421,7 +583,7 @@ textarea {
   font-weight: 800;
   border-radius: 12px;
   border: 2px solid var(--border-strong);
-  background: #ffffff;
+  background: var(--surface);
   color: var(--text);
   cursor: pointer;
 }
@@ -439,8 +601,8 @@ textarea {
   left: 0;
   right: 0;
   z-index: 30;
-  background: #ffffff;
-  border-top: 3px solid var(--border-strong);
+  background: var(--surface);
+  border-top: 2px solid var(--border-strong);
   display: flex;
   justify-content: space-around;
   padding-bottom: env(safe-area-inset-bottom, 0px);
@@ -458,22 +620,22 @@ textarea {
   justify-content: center;
   gap: 2px;
   padding: 6px 2px;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 800;
   cursor: pointer;
 }
 
 .nav-btn .nav-icon {
-  font-size: 26px;
+  font-size: 25px;
   line-height: 1;
 }
 
 .nav-btn.active {
   color: var(--primary);
-  background: #eff6ff;
+  background: var(--primary-soft);
 }
 
-/* Modal for Reminders */
+/* Modal */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -490,13 +652,48 @@ textarea {
 }
 
 .modal-card {
-  background: #ffffff;
+  background: var(--surface);
+  color: var(--text);
   border: 4px solid var(--primary);
   border-radius: 20px;
   padding: 22px;
   max-width: 480px;
   width: 100%;
   box-shadow: 0 20px 40px rgba(0, 0, 0, 0.35);
+}
+
+/* Success Checkmark Overlay */
+.success-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.success-overlay.show {
+  display: flex;
+}
+
+.success-badge {
+  background: #15803d;
+  color: #ffffff;
+  border-radius: 24px;
+  padding: 22px 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+  animation: popCheck 0.3s ease-out;
+}
+
+@keyframes popCheck {
+  0% { transform: scale(0.7); opacity: 0; }
+  70% { transform: scale(1.06); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
 }
 
 .toast {
@@ -525,11 +722,33 @@ textarea {
 }
 
 .disclaimer-box {
-  background: #fffbeb;
-  border: 3px solid #b45309;
-  color: #78350f;
+  background: var(--yellow-bg);
+  border: 3px solid var(--yellow-border);
+  color: var(--yellow-text);
   border-radius: var(--radius);
   padding: 16px;
   font-weight: 800;
   margin-top: 16px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .screen.active,
+  .chart-line-anim,
+  .success-badge {
+    animation: none !important;
+  }
+  .chart-line-anim {
+    stroke-dashoffset: 0 !important;
+  }
+  .card,
+  .slot-card,
+  .btn,
+  .progress-ring-fg {
+    transition: none !important;
+  }
+  .card-interactive:active,
+  .slot-card:active,
+  .btn:active {
+    transform: none !important;
+  }
 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = "sugar-log-pwa-v1";
+const CACHE_NAME = "sugar-log-pwa-v2";
 const ASSETS = [
   "./",
   "./index.html",
@@ -21,7 +21,13 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS))
   );
-  self.skipWaiting();
+  // Do NOT call skipWaiting() automatically so the user sees "Update available, tap to refresh"
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener("activate", (event) => {
@@ -61,10 +67,14 @@ self.addEventListener("fetch", (event) => {
 });
 
 self.addEventListener("notificationclick", (event) => {
+  const action = event.action || "open";
+  const data = event.notification.data || {};
   event.notification.close();
+
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       if (clients.length > 0) {
+        clients[0].postMessage({ type: "NOTIF_ACTION", action, data });
         return clients[0].focus();
       }
       return self.clients.openWindow("./index.html");

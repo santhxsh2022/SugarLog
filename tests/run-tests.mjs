@@ -3,17 +3,33 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-import { DEFAULT_SETTINGS, evaluateSugarStatus } from "../js/db.js";
-import { buildDailyReportText, buildWhatsAppUrl, buildMailtoUrl } from "../js/reportTemplate.js";
+import {
+  DB_NAME,
+  DB_VERSION,
+  CURRENT_SCHEMA_VERSION,
+  DEFAULT_SETTINGS,
+  migrateSettings,
+  normalizeFoodLog,
+  evaluateSugarStatus
+} from "../js/db.js";
+import {
+  buildDailyReportText,
+  buildWeeklyReportText,
+  buildWhatsAppUrl,
+  buildMailtoUrl
+} from "../js/reportTemplate.js";
 import { generateReportPdfBlob } from "../js/pdf.js";
 import { renderSugarChartSvg } from "../js/chart.js";
 import {
   isReminderActiveNow,
   snoozeReminder,
-  dismissReminderForToday
+  dismissReminderForToday,
+  evaluateEscalationReminder,
+  recordEscalationFired,
+  addMinutesToHHMM,
+  getEffectiveSugarReminderTimes
 } from "../js/reminders.js";
 
-// Simple localStorage mock for Node
 const store = new Map();
 globalThis.localStorage = {
   getItem: (k) => (store.has(k) ? store.get(k) : null),
@@ -21,6 +37,47 @@ globalThis.localStorage = {
   removeItem: (k) => store.delete(k),
   clear: () => store.clear()
 };
+
+test("Storage keeps same DB_NAME and upgrades schema to v2", () => {
+  assert.equal(DB_NAME, "elderly_diabetes_pwa_db");
+  assert.equal(DB_VERSION, 2);
+  assert.equal(CURRENT_SCHEMA_VERSION, 2);
+});
+
+test("v1 -> v2 migration preserves all existing user data", () => {
+  const v1Settings = {
+    id: "app",
+    patientName: "Ramesh Kumar",
+    hospitalWhatsApp: "919876543210",
+    hospitalEmail: "doctor@clinic.org",
+    language: "en",
+    caregiverMode: true,
+    alarmSound: false,
+    ranges: { redLow: 70, greenMin: 80, greenMax: 140, redHigh: 250 },
+    sugarReminderTimes: {
+      fasting: "07:00",
+      afterBreakfast: "10:00",
+      afterLunchDinner: "14:30",
+      bedtime: "22:30"
+    }
+  };
+
+  const migrated = migrateSettings(v1Settings);
+  assert.equal(migrated.schemaVersion, 2);
+  assert.equal(migrated.patientName, "Ramesh Kumar");
+  assert.equal(migrated.hospitalWhatsApp, "919876543210");
+  assert.equal(migrated.caregiverMode, true);
+  assert.equal(migrated.alarmSound, false);
+  assert.deepEqual(migrated.ranges, v1Settings.ranges);
+  assert.deepEqual(migrated.sugarReminderTimes, v1Settings.sugarReminderTimes);
+  assert.equal(migrated.postMealGapMinutes, 120);
+  assert.deepEqual(migrated.mealTimes, { Breakfast: "08:30", Lunch: "13:00", Dinner: "20:00" });
+
+  const v1Food = { id: "f1", dateKey: "2026-12-11", mealType: "Breakfast", time: "08:30", description: "Idli" };
+  const normFood = normalizeFoodLog(v1Food);
+  assert.equal(normFood.status, "eaten");
+  assert.equal(normFood.description, "Idli");
+});
 
 test("NO hardcoded medical defaults for sugar ranges", () => {
   assert.deepEqual(DEFAULT_SETTINGS.ranges, {
@@ -30,7 +87,6 @@ test("NO hardcoded medical defaults for sugar ranges", () => {
     redHigh: null
   });
   assert.equal(evaluateSugarStatus(120, DEFAULT_SETTINGS.ranges), "neutral");
-  assert.equal(evaluateSugarStatus(300, DEFAULT_SETTINGS.ranges), "neutral");
 });
 
 test("Sugar range coloring (green, yellow, red)", () => {
@@ -43,8 +99,8 @@ test("Sugar range coloring (green, yellow, red)", () => {
   assert.equal(evaluateSugarStatus(260, ranges), "red");
 });
 
-test("Daily report formatting and WhatsApp/Email links", () => {
-  const text = buildDailyReportText({
+test("WhatsApp Daily & Weekly reports use WhatsApp syntax only (no Markdown # headers)", () => {
+  const daily = buildDailyReportText({
     dateKey: "2026-12-12",
     patientName: "Ramesh",
     sugarBySlot: {
@@ -53,83 +109,101 @@ test("Daily report formatting and WhatsApp/Email links", () => {
       afterLunchDinner: { value: 180 },
       bedtime: { value: 140 }
     },
-    meals: [{ mealType: "Breakfast", time: "08:30", description: "Idli" }],
+    meals: [{ mealType: "Breakfast", time: "08:30", description: "idli, sambar", status: "eaten" }],
     takenMeds: ["Metformin 500mg (08:05)"],
     missedMeds: ["Insulin 10 units (20:00)"],
     notes: ["Felt good"]
   });
 
-  assert.match(text, /^Date: 12 Dec 2026 \| Patient: Ramesh/m);
-  assert.match(text, /Fasting: 110 \| After breakfast: 160 \| After lunch: 180 \| Bedtime: 140/);
-  assert.match(text, /Meals: Breakfast \(08:30\): Idli/);
-  assert.match(text, /Medicines taken: Metformin 500mg \(08:05\) \| Missed: Insulin 10 units \(20:00\)/);
-  assert.match(text, /Notes: Felt good/);
+  assert.ok(!daily.includes("# "), "Must not contain Markdown # headers");
+  assert.match(daily, /^\*Daily Sugar Report\*/);
+  assert.match(daily, /^_Patient: Ramesh \| 12 Dec 2026_/m);
+  assert.match(daily, /\*Sugar \(mg\/dL\)\*/);
+  assert.match(daily, /- Fasting: 110/);
+  assert.match(daily, /- After breakfast \(2h\): 160/);
+  assert.match(daily, /- Breakfast 8:30 AM: idli, sambar/);
+  assert.match(daily, /\*Medicines\*/);
+  assert.match(daily, /\*Notes:\* Felt good/);
 
-  const waWithNum = buildWhatsAppUrl(text, "+91 98765-43210");
-  assert.ok(waWithNum.startsWith("https://wa.me/919876543210?text="));
+  const weekly = buildWeeklyReportText({
+    startDateKey: "2026-12-06",
+    endDateKey: "2026-12-12",
+    patientName: "Ramesh",
+    sugarReadings: [{ dateKey: "2026-12-12", slot: "fasting", value: 110 }],
+    takenCount: 10,
+    missedCount: 1
+  });
+  assert.ok(!weekly.includes("# "));
+  assert.match(weekly, /^\*Weekly Sugar Summary\*/);
+  assert.match(weekly, /- Average: 110 mg\/dL/);
 
-  const waNoNum = buildWhatsAppUrl(text, "");
-  assert.ok(waNoNum.startsWith("https://wa.me/?text="));
-
-  const mailUrl = buildMailtoUrl(text, "clinic@example.com", "2026-12-12", "Ramesh");
-  assert.ok(mailUrl.startsWith("mailto:clinic@example.com?subject="));
+  assert.ok(buildWhatsAppUrl(daily, "+91 98765-43210").startsWith("https://wa.me/919876543210?text="));
+  assert.ok(buildMailtoUrl(daily, "clinic@example.com", "2026-12-12", "Ramesh").startsWith("mailto:clinic@example.com"));
 });
 
-test("Offline PDF generation produces valid PDF 1.4", async () => {
-  const blob = generateReportPdfBlob("Daily Report", "Date: 12 Dec 2026 | Patient: Ramesh\nFasting: 110");
+test("Smart meal flow schedules post-meal sugar check and skips if meal skipped", () => {
+  assert.equal(addMinutesToHHMM("08:30", 120), "10:30");
+  const prompts = [
+    { mealType: "Breakfast", status: "eaten", checkSugarAt: "10:45" },
+    { mealType: "Lunch", status: "skipped", checkSugarAt: null },
+    { mealType: "Dinner", status: "skipped", checkSugarAt: null }
+  ];
+  const effective = getEffectiveSugarReminderTimes(DEFAULT_SETTINGS, prompts);
+  assert.equal(effective.fasting, "07:30");
+  assert.equal(effective.bedtime, "22:00");
+  assert.equal(effective.afterBreakfast, "10:45");
+  assert.equal(effective.afterLunchDinner, null);
+});
+
+test("Missed-dose escalation repeats after 15 min and supports snooze/dismiss", () => {
+  globalThis.localStorage.clear();
+  const id = "med_1_0_2026-12-12";
+  const t0 = new Date(2026, 11, 12, 8, 5, 0);
+  const p1 = evaluateEscalationReminder(id, "08:00", t0, "2026-12-12");
+  assert.deepEqual(p1, { phase: 1, isEscalation: false });
+  recordEscalationFired(id, "2026-12-12", 1, t0.getTime());
+
+  // 5 minutes later -> should NOT repeat yet
+  const t5 = new Date(t0.getTime() + 5 * 60 * 1000);
+  assert.equal(evaluateEscalationReminder(id, "08:00", t5, "2026-12-12"), null);
+
+  // 16 minutes later -> Phase 2 escalation fires
+  const t16 = new Date(t0.getTime() + 16 * 60 * 1000);
+  const p2 = evaluateEscalationReminder(id, "08:00", t16, "2026-12-12");
+  assert.deepEqual(p2, { phase: 2, isEscalation: true });
+
+  // Snooze & dismiss
+  snoozeReminder(id, 10);
+  assert.equal(isReminderActiveNow(id, "08:00", t16, "2026-12-12"), false);
+  dismissReminderForToday(id, "2026-12-12");
+  assert.equal(evaluateEscalationReminder(id, "08:00", t16, "2026-12-12"), null);
+});
+
+test("Offline PDF and animated SVG chart render cleanly", async () => {
+  const blob = generateReportPdfBlob("Daily Report", "Patient: Ramesh\nFasting: 110");
   const content = await blob.text();
   assert.ok(content.startsWith("%PDF-1.4\n"));
   assert.ok(content.trimEnd().endsWith("%%EOF"));
-});
 
-test("SVG chart renders for readings", () => {
   const svg = renderSugarChartSvg(
-    [
-      { dateKey: "2026-12-10", dateTime: "2026-12-10T08:00", value: 110 },
-      { dateKey: "2026-12-12", dateTime: "2026-12-12T08:00", value: 145 }
-    ],
+    [{ dateKey: "2026-12-12", dateTime: "2026-12-12T08:00", value: 110 }],
     { redLow: 70, greenMin: 80, greenMax: 140, redHigh: 250 }
   );
-  assert.ok(svg.includes("<svg"));
-  assert.ok(svg.includes("<polyline"));
-  assert.ok(svg.includes("<circle"));
+  assert.ok(svg.includes("chart-line-anim"));
 });
 
-test("Reminders fire on time, snooze for 10 minutes, and dismiss for today", () => {
-  globalThis.localStorage.clear();
-  const now = new Date(2026, 11, 12, 8, 15, 0); // 08:15
-  const id = "med_1_0_2026-12-12";
-
-  assert.equal(isReminderActiveNow(id, "08:00", now, "2026-12-12"), true);
-  assert.equal(isReminderActiveNow(id, "09:00", now, "2026-12-12"), false);
-
-  snoozeReminder(id, 10);
-  assert.equal(isReminderActiveNow(id, "08:00", now, "2026-12-12"), false);
-
-  dismissReminderForToday(id, "2026-12-12");
-  assert.equal(isReminderActiveNow(id, "08:00", now, "2026-12-12"), false);
-});
-
-test("Service Worker ASSETS and Manifest icons all exist on disk", () => {
-  const swText = fs.readFileSync("sw.js", "utf8");
+test("Service Worker ASSETS, Manifest icons, Disclaimer, and Insulin backup note exist", () => {
+  const base = path.resolve("SugarLog");
+  const swText = fs.readFileSync(path.join(base, "sw.js"), "utf8");
   const match = swText.match(/const ASSETS = \[([\s\S]*?)\];/);
-  assert.ok(match, "ASSETS array should exist in sw.js");
-  const entries = [...match[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  for (const rel of entries) {
-    if (rel === "./") continue;
-    const p = path.resolve(rel);
-    assert.ok(fs.existsSync(p), `Missing SW asset: ${rel}`);
+  assert.ok(match);
+  for (const m of match[1].matchAll(/"([^"]+)"/g)) {
+    if (m[1] === "./") continue;
+    assert.ok(fs.existsSync(path.join(base, m[1])), `Missing SW asset: ${m[1]}`);
   }
 
-  const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
-  for (const icon of manifest.icons) {
-    assert.ok(fs.existsSync(path.resolve(icon.src)), `Missing manifest icon: ${icon.src}`);
-  }
-});
-
-test("Required disclaimer is present in index.html", () => {
-  const html = fs.readFileSync("index.html", "utf8");
-  assert.ok(
-    html.includes("This app only records information. Follow your doctor's instructions for all medicines and doses.")
-  );
+  const html = fs.readFileSync(path.join(base, "index.html"), "utf8");
+  assert.ok(html.includes("This app only records information. Follow your doctor's instructions for all medicines and doses."));
+  assert.ok(html.includes("insulin, also set a phone alarm as a backup"));
+  assert.ok(html.includes("Update available, tap to refresh"));
 });

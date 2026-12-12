@@ -3,6 +3,9 @@ import {
   getByDate,
   putItem,
   deleteItem,
+  replaceStoreItems,
+  putLocalSettings,
+  registerCloudHooks,
   getSettings,
   saveSettings,
   exportAllData,
@@ -11,6 +14,17 @@ import {
   requestPersistentStorage,
   uid
 } from "./db.js";
+import { isAdminUnlocked, setAdminUnlocked, verifyAdminPin } from "./adminLock.js";
+import {
+  initCloudSync,
+  signInFamily,
+  signOutFamily,
+  pushItemToCloud,
+  deleteItemFromCloud,
+  pushSettingsToCloud,
+  uploadLocalDataToCloud,
+  saveDevicePrefs
+} from "./cloudSync.js";
 import { AVAILABLE_LANGUAGES, setLanguage, t } from "./i18n.js";
 import {
   buildDailyReportText,
@@ -53,6 +67,8 @@ let reportMode = "daily"; // "daily" | "weekly"
 let activeReminder = null; // { id, kind, title, body, dateKey, medicineId, doseIndex, scheduledTime }
 let activeMealPrompt = null; // { mealType, dateKey, remId }
 let swUpdater = null;
+let currentScreen = "home";
+let pendingPinCallback = null;
 
 // ---- Date / Time Helpers ----
 export function getLocalDateKey(date = new Date()) {
@@ -112,6 +128,7 @@ function escapeHtml(str) {
 
 // ---- Navigation ----
 function showScreen(screenName) {
+  currentScreen = screenName;
   triggerHaptic(10);
   document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
   const target = document.getElementById(`screen-${screenName}`);
@@ -558,7 +575,7 @@ function renderMedTimeInputs() {
 }
 
 async function renderMedicinesScreen() {
-  const isCaregiver = Boolean(appSettings.caregiverMode);
+  const isCaregiver = isAdminUnlocked();
   document.getElementById("meds-caregiver-lock").classList.toggle("hidden", isCaregiver);
   document.getElementById("med-form").classList.toggle("hidden", !isCaregiver);
   if (isCaregiver && !document.getElementById("med-time-inputs").children.length) {
@@ -599,7 +616,7 @@ async function renderMedicinesScreen() {
 
 async function handleMedSubmit(e) {
   e.preventDefault();
-  if (!appSettings.caregiverMode) return;
+  if (!isAdminUnlocked()) return;
   const name = document.getElementById("med-name").value.trim();
   const type = document.getElementById("med-type").value;
   const dose = document.getElementById("med-dose").value.trim();
@@ -875,6 +892,64 @@ function renderSettingsScreen() {
   }
 
   updateNotifStatusBox();
+  applyAdminSettingsLockUI();
+}
+
+function applyAdminSettingsLockUI() {
+  const unlocked = isAdminUnlocked();
+  document.getElementById("settings-admin-lock")?.classList.toggle("hidden", unlocked);
+  document.getElementById("settings-admin-unlocked")?.classList.toggle("hidden", !unlocked);
+
+  const form = document.getElementById("settings-form");
+  if (form) {
+    const localIds = new Set(["set-language", "set-alarm-sound", "btn-enable-notif", "btn-test-sound", "btn-test-reminder", "btn-test-meal-prompt"]);
+    form.querySelectorAll("input, select, button[type='submit']").forEach((el) => {
+      if (localIds.has(el.id)) {
+        el.disabled = false;
+      } else {
+        el.disabled = !unlocked;
+      }
+    });
+  }
+  const importInput = document.getElementById("input-import-json");
+  if (importInput) importInput.disabled = !unlocked;
+}
+
+function openPinModal(onSuccess) {
+  pendingPinCallback = onSuccess || null;
+  document.getElementById("pin-error").classList.add("hidden");
+  const input = document.getElementById("pin-input");
+  input.value = "";
+  document.getElementById("pin-modal").classList.add("open");
+  setTimeout(() => input.focus(), 50);
+}
+
+function updateCloudSyncUI(user) {
+  const syncPill = document.getElementById("sync-pill");
+  const statusEl = document.getElementById("cloud-sync-status");
+  const signedOutBox = document.getElementById("cloud-signed-out-actions");
+  const signedInBox = document.getElementById("cloud-signed-in-actions");
+
+  if (user) {
+    syncPill?.classList.remove("hidden");
+    if (statusEl) statusEl.textContent = `Signed in as ${user.email || "Family Account"} · Real-time sync active.`;
+    signedOutBox?.classList.add("hidden");
+    signedInBox?.classList.remove("hidden");
+  } else {
+    syncPill?.classList.add("hidden");
+    if (statusEl) statusEl.textContent = "Not signed in (local-only mode).";
+    signedOutBox?.classList.remove("hidden");
+    signedInBox?.classList.add("hidden");
+  }
+}
+
+function refreshActiveScreen() {
+  if (currentScreen === "home") renderHome();
+  else if (currentScreen === "food") renderFoodScreen();
+  else if (currentScreen === "medicines") renderMedicinesScreen();
+  else if (currentScreen === "history") renderHistoryScreen();
+  else if (currentScreen === "report") renderReportScreen();
+  else if (currentScreen === "settings") renderSettingsScreen();
 }
 
 function parseOptionalNumber(val) {
@@ -886,6 +961,10 @@ function parseOptionalNumber(val) {
 
 async function handleSettingsSubmit(e) {
   e.preventDefault();
+  if (!isAdminUnlocked()) {
+    openPinModal();
+    return;
+  }
   appSettings = {
     ...appSettings,
     patientName: document.getElementById("set-patient-name").value.trim(),
@@ -1133,6 +1212,12 @@ async function registerServiceWorker() {
 
 // ---- Init ----
 async function init() {
+  registerCloudHooks({
+    onPut: pushItemToCloud,
+    onDelete: deleteItemFromCloud,
+    onSaveSettings: pushSettingsToCloud
+  });
+
   await requestPersistentStorage();
   appSettings = await getSettings();
   setLanguage(appSettings.language);
@@ -1143,6 +1228,18 @@ async function init() {
   });
   document.getElementById("btn-open-medicines").addEventListener("click", () => showScreen("medicines"));
   document.getElementById("btn-meds-go-settings").addEventListener("click", () => showScreen("settings"));
+  document.getElementById("btn-meds-unlock-pin").addEventListener("click", () => {
+    openPinModal(() => renderMedicinesScreen());
+  });
+  document.getElementById("btn-settings-unlock-pin").addEventListener("click", () => {
+    openPinModal(() => renderSettingsScreen());
+  });
+  document.getElementById("btn-settings-lock-pin").addEventListener("click", () => {
+    setAdminUnlocked(false);
+    applyAdminSettingsLockUI();
+    renderMedicinesScreen();
+    showToast("Admin mode locked.");
+  });
   document.getElementById("btn-history-open-report").addEventListener("click", () => showScreen("report"));
   document.getElementById("btn-home-send-report").addEventListener("click", () => {
     reportMode = "daily";
@@ -1232,6 +1329,93 @@ async function init() {
 
   // Settings actions
   document.getElementById("settings-form").addEventListener("submit", handleSettingsSubmit);
+  // Device-local preferences (language & alarm sound) work on any phone without Admin PIN
+  document.getElementById("set-language").addEventListener("change", async (e) => {
+    const lang = e.target.value;
+    appSettings.language = lang;
+    setLanguage(lang);
+    saveDevicePrefs({ language: lang });
+    await putLocalSettings(appSettings);
+    renderSettingsScreen();
+  });
+  document.getElementById("set-alarm-sound").addEventListener("change", async (e) => {
+    const enabled = Boolean(e.target.checked);
+    appSettings.alarmSound = enabled;
+    saveDevicePrefs({ alarmSound: enabled });
+    await putLocalSettings(appSettings);
+  });
+
+  // Admin PIN modal
+  document.getElementById("pin-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pin = document.getElementById("pin-input").value;
+    const ok = await verifyAdminPin(pin, appSettings?.adminPinHash);
+    if (!ok) {
+      document.getElementById("pin-error").classList.remove("hidden");
+      return;
+    }
+    setAdminUnlocked(true);
+    document.getElementById("pin-modal").classList.remove("open");
+    applyAdminSettingsLockUI();
+    renderMedicinesScreen();
+    showToast("Admin mode unlocked.");
+    if (pendingPinCallback) {
+      const cb = pendingPinCallback;
+      pendingPinCallback = null;
+      cb();
+    }
+  });
+  document.getElementById("btn-pin-cancel").addEventListener("click", () => {
+    pendingPinCallback = null;
+    document.getElementById("pin-modal").classList.remove("open");
+  });
+
+  // Family Cloud Sync modal & buttons
+  document.getElementById("btn-open-signin").addEventListener("click", () => {
+    document.getElementById("auth-error").classList.add("hidden");
+    document.getElementById("auth-modal").classList.add("open");
+  });
+  document.getElementById("btn-auth-cancel").addEventListener("click", () => {
+    try {
+      localStorage.setItem("sugarlog_auth_dismissed", "1");
+    } catch {
+      // ignore
+    }
+    document.getElementById("auth-modal").classList.remove("open");
+  });
+  document.getElementById("auth-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errBox = document.getElementById("auth-error");
+    errBox.classList.add("hidden");
+    const email = document.getElementById("auth-email").value;
+    const password = document.getElementById("auth-password").value;
+    const submitBtn = document.getElementById("btn-auth-submit");
+    submitBtn.disabled = true;
+    try {
+      await signInFamily(email, password);
+      document.getElementById("auth-modal").classList.remove("open");
+      showSuccessAnimation("Family Sync On");
+    } catch (err) {
+      errBox.textContent = err?.message || "Could not sign in. Check email & password.";
+      errBox.classList.remove("hidden");
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+  document.getElementById("btn-cloud-signout").addEventListener("click", async () => {
+    await signOutFamily();
+    showToast("Signed out of Family Sync.");
+  });
+  document.getElementById("btn-upload-local-cloud").addEventListener("click", async () => {
+    try {
+      const payload = await exportAllData();
+      const count = await uploadLocalDataToCloud(payload.data);
+      showSuccessAnimation("Cloud Synced");
+      showToast(`Uploaded ${count} items to Family Cloud.`);
+    } catch (err) {
+      alert("Upload failed: " + (err?.message || err));
+    }
+  });
   document.getElementById("btn-enable-notif").addEventListener("click", async () => {
     await requestNotificationPermission();
     updateNotifStatusBox();
@@ -1377,6 +1561,35 @@ async function init() {
   await registerServiceWorker();
   await renderHome();
   await refreshWeeklyBackupBanner();
+
+  initCloudSync(
+    {
+      replaceStoreItems,
+      putLocalSettings,
+      onRemoteUpdate: async (storeName) => {
+        if (storeName === "settings") {
+          appSettings = await getSettings();
+          setLanguage(appSettings.language);
+        }
+        refreshActiveScreen();
+        refreshDueNowBanner();
+      }
+    },
+    (user) => {
+      updateCloudSyncUI(user);
+      if (!user) {
+        try {
+          if (localStorage.getItem("sugarlog_auth_dismissed") !== "1") {
+            document.getElementById("auth-modal").classList.add("open");
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  ).catch((err) => {
+    console.warn("Cloud sync init failed (running offline/local):", err);
+  });
 
   checkReminders();
   setInterval(checkReminders, 20000);

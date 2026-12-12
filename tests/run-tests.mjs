@@ -30,6 +30,8 @@ import {
   getEffectiveSugarReminderTimes
 } from "../js/reminders.js";
 import { createSwUpdateController } from "../js/swUpdate.js";
+import { verifyAdminPin, hashPin, isAdminUnlocked, setAdminUnlocked } from "../js/adminLock.js";
+import { extractSharedSettings } from "../js/cloudSync.js";
 
 const store = new Map();
 globalThis.localStorage = {
@@ -331,4 +333,35 @@ test("SW update lifecycle: waiting, updatefound, SKIP_WAITING, single reload, fo
   swEmitter.emit("controllerchange");
   swEmitter.emit("controllerchange");
   assert.equal(reloadCount, 1);
+});
+
+test("Admin PIN lock verifies 7516, rejects wrong PIN, and tracks unlock state", async () => {
+  assert.equal(await verifyAdminPin("7516", null), true);
+  assert.equal(await verifyAdminPin("0000", null), false);
+  assert.equal(await verifyAdminPin("", null), false);
+
+  const customHash = await hashPin("9876");
+  assert.equal(await verifyAdminPin("9876", customHash), true);
+  assert.equal(await verifyAdminPin("7516", customHash), false);
+
+  setAdminUnlocked(false);
+  assert.equal(isAdminUnlocked(), false);
+  setAdminUnlocked(true);
+  assert.equal(isAdminUnlocked(), true);
+  setAdminUnlocked(false);
+});
+
+test("Cloud sync keeps alarmSound and language per-device, not shared", () => {
+  const shared = extractSharedSettings({
+    id: "app",
+    patientName: "Dad",
+    alarmSound: false,
+    language: "ta",
+    caregiverMode: true,
+    ranges: { redLow: 70, greenMin: 80, greenMax: 140, redHigh: 250 }
+  });
+  assert.equal(shared.patientName, "Dad");
+  assert.equal("alarmSound" in shared, false);
+  assert.equal("language" in shared, false);
+  assert.equal("caregiverMode" in shared, false);
 });

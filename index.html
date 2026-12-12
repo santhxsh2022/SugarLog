@@ -16,7 +16,10 @@
 <body>
   <header class="app-header">
     <h1 id="header-title">Sugar &amp; Medicine Log</h1>
-    <span id="offline-pill" class="offline-pill hidden">Offline</span>
+    <div style="display:flex; align-items:center; gap:6px;">
+      <span id="sync-pill" class="offline-pill hidden" style="background:rgba(255,255,255,0.22); color:#fff;">Synced</span>
+      <span id="offline-pill" class="offline-pill hidden">Offline</span>
+    </div>
   </header>
 
   <button id="update-banner" class="top-banner update-banner hidden" type="button" aria-live="polite" style="width:calc(100% - 32px); font-size:20px;">
@@ -142,8 +145,11 @@
     <section id="screen-medicines" class="screen" aria-label="Medicines">
       <h2 id="meds-screen-title">Medicines</h2>
       <div id="meds-caregiver-lock" class="alert alert-info hidden">
-        <p id="meds-lock-msg" style="margin:0 0 10px;">Turn on Caregiver Mode in Settings to add or edit medicines.</p>
-        <button id="btn-meds-go-settings" class="btn btn-primary btn-sm" type="button">Go to Settings</button>
+        <p id="meds-lock-msg" style="margin:0 0 10px;">Admin PIN required to add or remove medicines. Everyone can still mark doses taken.</p>
+        <div class="btn-row">
+          <button id="btn-meds-unlock-pin" class="btn btn-primary btn-sm" type="button">Unlock with Admin PIN</button>
+          <button id="btn-meds-go-settings" class="btn btn-secondary btn-sm" type="button">Go to Settings</button>
+        </div>
       </div>
 
       <form id="med-form" class="card hidden">
@@ -221,6 +227,32 @@
     <!-- SCREEN 7: SETTINGS -->
     <section id="screen-settings" class="screen" aria-label="Settings">
       <h2 id="settings-screen-title">Settings</h2>
+
+      <!-- FAMILY CLOUD SYNC CARD -->
+      <div class="card" id="cloud-sync-card">
+        <h3 style="margin-top:0;">Family Cloud Sync</h3>
+        <p id="cloud-sync-status" class="muted" style="margin-top:0;">Not signed in (local-only mode).</p>
+        <div id="cloud-signed-out-actions">
+          <button id="btn-open-signin" class="btn btn-primary btn-block" type="button">Sign In with Family Account</button>
+        </div>
+        <div id="cloud-signed-in-actions" class="hidden">
+          <div class="btn-row">
+            <button id="btn-upload-local-cloud" class="btn btn-primary" type="button">Upload Local Data to Cloud</button>
+            <button id="btn-cloud-signout" class="btn btn-secondary" type="button">Sign Out</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ADMIN PIN LOCK BANNER -->
+      <div id="settings-admin-lock" class="alert alert-info">
+        <p style="margin:0 0 10px;"><strong>Admin Locked:</strong> Only the Admin can edit shared settings, sugar ranges, and medicines.</p>
+        <button id="btn-settings-unlock-pin" class="btn btn-primary btn-sm" type="button">Unlock with Admin PIN</button>
+      </div>
+      <div id="settings-admin-unlocked" class="alert alert-green hidden" style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+        <span><strong>Admin Unlocked</strong> (you can edit medicines &amp; settings)</span>
+        <button id="btn-settings-lock-pin" class="btn btn-secondary btn-sm" type="button">Lock</button>
+      </div>
+
       <form id="settings-form">
         <div class="card">
           <div class="form-group">
@@ -410,6 +442,48 @@
         <button id="btn-meal-not-yet" class="btn btn-warning" type="button">Not yet</button>
         <button id="btn-meal-skipped" class="btn btn-secondary" type="button">Skipped</button>
       </div>
+    </div>
+  </div>
+
+  <!-- FAMILY SIGN-IN MODAL -->
+  <div id="auth-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="modal-card">
+      <h2 id="auth-modal-title" style="margin-top:0;">Family Cloud Sync</h2>
+      <p class="muted" style="margin-top:0;">Sign in once with your shared family email &amp; password to sync Dad's readings across all phones.</p>
+      <div id="auth-error" class="alert alert-red hidden"></div>
+      <form id="auth-form">
+        <div class="form-group">
+          <label for="auth-email">Family Email</label>
+          <input id="auth-email" type="email" required autocomplete="username" placeholder="e.g., family.sugarlog@gmail.com" />
+        </div>
+        <div class="form-group">
+          <label for="auth-password">Password</label>
+          <input id="auth-password" type="password" required autocomplete="current-password" placeholder="Enter family password" />
+        </div>
+        <div class="btn-row">
+          <button id="btn-auth-submit" class="btn btn-primary" type="submit">Sign In</button>
+          <button id="btn-auth-cancel" class="btn btn-secondary" type="button">Use Offline</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ADMIN PIN MODAL -->
+  <div id="pin-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pin-modal-title">
+    <div class="modal-card">
+      <h2 id="pin-modal-title" style="margin-top:0;">Enter Admin PIN</h2>
+      <p class="muted" style="margin-top:0;">Only the Admin can edit medicines and shared settings.</p>
+      <div id="pin-error" class="alert alert-red hidden">Incorrect PIN. Please try again.</div>
+      <form id="pin-form">
+        <div class="form-group">
+          <label for="pin-input">4-Digit Admin PIN</label>
+          <input id="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" required placeholder="••••" style="font-size:28px; text-align:center; letter-spacing:8px;" />
+        </div>
+        <div class="btn-row">
+          <button id="btn-pin-submit" class="btn btn-primary" type="submit">Unlock</button>
+          <button id="btn-pin-cancel" class="btn btn-secondary" type="button">Cancel</button>
+        </div>
+      </form>
     </div>
   </div>
 

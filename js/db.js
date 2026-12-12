@@ -36,6 +36,7 @@ export const DEFAULT_SETTINGS = {
     Dinner: "20:00"
   },
   postMealGapMinutes: 120,
+  adminPinHash: null,
   lastBackupAt: null,
   lastBackupReminderAt: null
 };
@@ -205,11 +206,41 @@ export async function getByDate(storeName, dateKey) {
 }
 
 export async function putItem(storeName, item) {
-  return withStore(storeName, "readwrite", (store) => store.put(item));
+  const res = await withStore(storeName, "readwrite", (store) => store.put(item));
+  cloudHooks.onPut?.(storeName, item).catch((err) => console.warn("Cloud put sync failed:", err));
+  return res;
 }
 
 export async function deleteItem(storeName, id) {
-  return withStore(storeName, "readwrite", (store) => store.delete(id));
+  const res = await withStore(storeName, "readwrite", (store) => store.delete(id));
+  cloudHooks.onDelete?.(storeName, id).catch((err) => console.warn("Cloud delete sync failed:", err));
+  return res;
+}
+
+export async function replaceStoreItems(storeName, items) {
+  const db = await openDb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, "readwrite");
+      const store = tx.objectStore(storeName);
+      store.clear();
+      for (const item of items || []) {
+        if (item && item.id) {
+          store.put(storeName === "foodLogs" ? normalizeFoodLog(item) : item);
+        }
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+let cloudHooks = {};
+
+export function registerCloudHooks(hooks) {
+  cloudHooks = hooks || {};
 }
 
 export async function getSettings() {
@@ -224,8 +255,15 @@ export async function getSettings() {
   }
 }
 
+export async function putLocalSettings(settings) {
+  return withStore("settings", "readwrite", (store) => store.put(migrateSettings(settings)));
+}
+
 export async function saveSettings(settings) {
-  return putItem("settings", migrateSettings(settings));
+  const migrated = migrateSettings(settings);
+  const res = await putLocalSettings(migrated);
+  cloudHooks.onSaveSettings?.(migrated).catch((err) => console.warn("Cloud settings sync failed:", err));
+  return res;
 }
 
 export async function exportAllData() {

@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "sugar-log-pwa-";
-const CACHE_NAME = "sugar-log-pwa-v3";
+const CACHE_NAME = "sugar-log-pwa-v4";
 
 const ASSETS = [
   "./",
@@ -8,6 +8,9 @@ const ASSETS = [
   "./css/styles.css",
   "./js/app.js",
   "./js/db.js",
+  "./js/firebaseConfig.js",
+  "./js/cloudSync.js",
+  "./js/adminLock.js",
   "./js/i18n.js",
   "./js/reportTemplate.js",
   "./js/pdf.js",

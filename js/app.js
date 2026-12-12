@@ -34,6 +34,7 @@ import {
   showBrowserNotification,
   triggerHaptic
 } from "./reminders.js";
+import { createSwUpdateController } from "./swUpdate.js";
 
 const SUGAR_SLOTS = [
   { key: "fasting", labelKey: "slotFasting" },
@@ -51,7 +52,7 @@ let historyDaysRange = 7;
 let reportMode = "daily"; // "daily" | "weekly"
 let activeReminder = null; // { id, kind, title, body, dateKey, medicineId, doseIndex, scheduledTime }
 let activeMealPrompt = null; // { mealType, dateKey, remId }
-let waitingWorker = null;
+let swUpdater = null;
 
 // ---- Date / Time Helpers ----
 export function getLocalDateKey(date = new Date()) {
@@ -1103,53 +1104,31 @@ function updateOnlineStatus() {
   pill.classList.toggle("hidden", navigator.onLine);
 }
 
-function showUpdateBanner(worker) {
-  waitingWorker = worker;
+function showUpdateBanner() {
   document.getElementById("update-banner").classList.remove("hidden");
+  const statusEl = document.getElementById("update-status-msg");
+  if (statusEl) {
+    statusEl.textContent = "New update available – Tap to update.";
+  }
 }
 
 async function registerServiceWorker() {
-  if (!("serviceWorker" in navigator)) return;
-  try {
-    const reg = await navigator.serviceWorker.register("./sw.js");
-    if (reg.waiting) {
-      showUpdateBanner(reg.waiting);
-    }
-    reg.addEventListener("updatefound", () => {
-      const nw = reg.installing;
-      if (!nw) return;
-      nw.addEventListener("statechange", () => {
-        if (nw.state === "installed" && navigator.serviceWorker.controller) {
-          showUpdateBanner(nw);
-        }
-      });
-    });
-
-    let refreshing = false;
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if (refreshing) return;
-      refreshing = true;
-      window.location.reload();
-    });
-
-    navigator.serviceWorker.addEventListener("message", async (event) => {
-      if (event.data && event.data.type === "NOTIF_ACTION") {
-        const { action, data } = event.data;
-        if (action === "snooze" && data.reminderId) {
-          snoozeReminder(data.reminderId, 10);
-          showToast("Snoozed for 10 minutes.");
-        } else if (action === "taken" && data.med) {
-          await markMedicineTaken(data.dateKey, data.med, data.doseIndex, data.scheduledTime);
-          renderHome();
-        } else if (action === "skip" && data.med) {
-          await markMedicineSkipped(data.dateKey, data.med, data.doseIndex, data.scheduledTime);
-          renderHome();
-        }
+  swUpdater = createSwUpdateController({
+    onUpdateReady: () => showUpdateBanner(),
+    onNotifAction: async ({ action, data }) => {
+      if (action === "snooze" && data.reminderId) {
+        snoozeReminder(data.reminderId, 10);
+        showToast("Snoozed for 10 minutes.");
+      } else if (action === "taken" && data.med) {
+        await markMedicineTaken(data.dateKey, data.med, data.doseIndex, data.scheduledTime);
+        renderHome();
+      } else if (action === "skip" && data.med) {
+        await markMedicineSkipped(data.dateKey, data.med, data.doseIndex, data.scheduledTime);
+        renderHome();
       }
-    });
-  } catch (err) {
-    console.warn("SW registration failed:", err);
-  }
+    }
+  });
+  await swUpdater.init("./sw.js");
 }
 
 // ---- Init ----
@@ -1173,8 +1152,8 @@ async function init() {
 
   // Top Banners
   document.getElementById("update-banner").addEventListener("click", () => {
-    if (waitingWorker) {
-      waitingWorker.postMessage({ type: "SKIP_WAITING" });
+    if (swUpdater && swUpdater.applyUpdate()) {
+      showToast("Updating app...");
     } else {
       window.location.reload();
     }
@@ -1271,6 +1250,15 @@ async function init() {
     openMealPromptModal("Breakfast", getLocalDateKey(), `meal_test_${Date.now()}`);
   });
   document.getElementById("btn-export-json").addEventListener("click", performOneTapBackup);
+  document.getElementById("btn-check-updates").addEventListener("click", async () => {
+    const statusEl = document.getElementById("update-status-msg");
+    statusEl.textContent = "Checking for updates...";
+    const res = swUpdater
+      ? await swUpdater.checkForUpdates()
+      : { status: "unsupported", message: "Updates not supported on this browser." };
+    statusEl.textContent = res.message;
+    showToast(res.message);
+  });
   document.getElementById("input-import-json").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;

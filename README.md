@@ -9,39 +9,35 @@ A simple, mobile-first Progressive Web App (PWA) designed for elderly diabetic p
 
 ---
 
-## Step 1: Deploy for Free
+## Deploying & Updating on GitHub Pages
 
-### Option A: Netlify Drop (Fastest)
-1. Go to [https://app.netlify.com/drop](https://app.netlify.com/drop).
-2. Drag and drop the `SugarLog` folder onto the page.
-3. Netlify gives you a free `https://....netlify.app` link (sign in to keep it permanent).
-
-### Option B: GitHub Pages
-1. Upload the contents of `SugarLog` to a GitHub repository.
-2. Open **Settings → Pages → Deploy from a branch (`main` / `/root`)**.
-3. Your app is live at `https://<username>.github.io/<repo-name>/`.
+1. Push all files from `SugarLog/` to your GitHub repository (`main` branch).
+2. Whenever you deploy a new version in the future, bump `CACHE_NAME` in `sw.js` (e.g. `sugar-log-pwa-v4`) so the browser detects a byte-changed `sw.js`.
+3. On the patient's phone, the app checks for updates automatically when:
+   - The app starts
+   - The app returns to the foreground
+   - The phone comes back online
+   - Or when you tap **Settings → Check for updates**
+4. When a new version is ready, tap the **"New update available – Tap to update"** banner. All IndexedDB readings, medicines, food logs, and settings stay intact.
 
 ---
 
-## How to Redeploy to the Same URL (Without Losing Phone Data)
+## Troubleshooting: Installed PWA / Chrome Still Showing the Old UI
 
-Because all patient data lives in IndexedDB on the phone (tied to the website URL), redeploying to the **same URL** keeps all existing readings, medicines, and settings intact:
+If a phone had the **old v1** `sw.js` installed (before `updateViaCache: "none"` and network-first HTML/JS were added), Chrome may still hold the old `sw.js` in its HTTP cache for up to 24 hours:
 
-1. **Netlify**:
-   - Open your site in the Netlify dashboard → **Deploys** tab.
-   - Drag and drop the updated `SugarLog` folder into the **Need to update your site?** box at the bottom.
-2. **GitHub Pages**:
-   - Push or upload the updated files to the same repository and `main` branch.
-3. **On the Patient's Phone**:
-   - Open the app once while online.
-   - A banner **"Update available, tap to refresh"** will appear at the top — tap it to load the new version without losing any data.
-   - *(Tip: Use **Settings → One-Tap Backup** before major updates just for extra peace of mind.)*
+1. **Recommended (keeps all data)**:
+   - Open `https://santhxsh2022.github.io/SugarLog/` in Chrome.
+   - First, tap **Settings → One-Tap Backup** to save a JSON backup just in case.
+   - Close all open tabs/windows of the SugarLog PWA (swipe it away from recent apps on Android).
+   - Re-open the app once while online, or in Chrome tap **⋮ → Reload** (or **Site settings → Clear & reset** ONLY if you have already saved a JSON backup, then restore the backup).
+   - Once the new `sw.js` (`sugar-log-pwa-v3`) is active, **all future GitHub Pages deployments** will automatically show **"New update available – Tap to update"** without needing any manual cache clearing.
 
 ---
 
 ## Install on the Phone Home Screen
-- **Android (Chrome)**: Open the URL → tap **⋮** → **Install app**.
-- **iPhone / iPad (Safari)**: Open the URL → tap **Share** → **Add to Home Screen** → **Add**.
+- **Android (Chrome)**: Open `https://santhxsh2022.github.io/SugarLog/` → tap **⋮** → **Install app**.
+- **iPhone / iPad (Safari)**: Open the URL in **Safari** → tap **Share** → **Add to Home Screen** → **Add**.
 
 ## Running Tests Locally
 ```bash

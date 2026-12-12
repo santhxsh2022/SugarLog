@@ -1,4 +1,6 @@
-const CACHE_NAME = "sugar-log-pwa-v2";
+const CACHE_PREFIX = "sugar-log-pwa-";
+const CACHE_NAME = "sugar-log-pwa-v3";
+
 const ASSETS = [
   "./",
   "./index.html",
@@ -11,17 +13,36 @@ const ASSETS = [
   "./js/pdf.js",
   "./js/chart.js",
   "./js/reminders.js",
+  "./js/swUpdate.js",
   "./icons/favicon.svg",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
   "./icons/apple-touch-icon.png"
 ];
 
+function isAppShellCodeRequest(request, url) {
+  const dest = request.destination;
+  if (dest === "document" || dest === "script" || dest === "style" || dest === "manifest") {
+    return true;
+  }
+  return /\.(html|js|css|json)$/i.test(url.pathname) || url.pathname.endsWith("/");
+}
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS))
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await Promise.all(
+        ASSETS.map(async (asset) => {
+          // Bypass HTTP cache so newly deployed GitHub Pages files are fetched fresh
+          const req = new Request(asset, { cache: "no-cache" });
+          const res = await fetch(req);
+          if (res && res.ok) {
+            await cache.put(asset, res);
+          }
+        })
+      );
+    })
   );
-  // Do NOT call skipWaiting() automatically so the user sees "Update available, tap to refresh"
 });
 
 self.addEventListener("message", (event) => {
@@ -32,13 +53,17 @@ self.addEventListener("message", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME)
+            .map((k) => caches.delete(k))
+        )
       )
-    )
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener("fetch", (event) => {
@@ -46,10 +71,31 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
-  event.respondWith(
-    caches.match(event.request).then((cached) => {
-      if (cached) return cached;
-      return fetch(event.request)
+  // Never serve sw.js from Cache Storage
+  if (url.pathname.endsWith("/sw.js") || url.pathname === "/sw.js") return;
+
+  // Network-first for page navigations with safe offline fallback
+  if (event.request.mode === "navigate") {
+    event.respondWith(
+      fetch(event.request, { cache: "no-cache" })
+        .then((response) => {
+          if (response && response.status === 200) {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put("./index.html", copy));
+          }
+          return response;
+        })
+        .catch(async () => {
+          return (await caches.match(event.request)) || (await caches.match("./index.html"));
+        })
+    );
+    return;
+  }
+
+  // Network-first for HTML, JS, CSS, JSON so updated code is never overridden by stale cache
+  if (isAppShellCodeRequest(event.request, url)) {
+    event.respondWith(
+      fetch(event.request, { cache: "no-cache" })
         .then((response) => {
           if (response && response.status === 200) {
             const copy = response.clone();
@@ -57,11 +103,22 @@ self.addEventListener("fetch", (event) => {
           }
           return response;
         })
-        .catch(() => {
-          if (event.request.mode === "navigate") {
-            return caches.match("./index.html");
-          }
-        });
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
+  // Cache-first for static icons/images
+  event.respondWith(
+    caches.match(event.request).then((cached) => {
+      if (cached) return cached;
+      return fetch(event.request).then((response) => {
+        if (response && response.status === 200) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        }
+        return response;
+      });
     })
   );
 });

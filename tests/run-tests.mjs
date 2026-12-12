@@ -29,6 +29,7 @@ import {
   addMinutesToHHMM,
   getEffectiveSugarReminderTimes
 } from "../js/reminders.js";
+import { createSwUpdateController } from "../js/swUpdate.js";
 
 const store = new Map();
 globalThis.localStorage = {
@@ -205,5 +206,129 @@ test("Service Worker ASSETS, Manifest icons, Disclaimer, and Insulin backup note
   const html = fs.readFileSync(path.join(base, "index.html"), "utf8");
   assert.ok(html.includes("This app only records information. Follow your doctor's instructions for all medicines and doses."));
   assert.ok(html.includes("insulin, also set a phone alarm as a backup"));
-  assert.ok(html.includes("Update available, tap to refresh"));
+  assert.ok(html.includes("New update available – Tap to update"));
+  assert.ok(html.includes("Check for updates"));
+
+  // Verify sw.js uses prefix-scoped cleanup and network-first navigation/code
+  assert.ok(swText.includes('const CACHE_PREFIX = "sugar-log-pwa-"'));
+  assert.ok(swText.includes('k.startsWith(CACHE_PREFIX) && k !== CACHE_NAME'));
+  assert.ok(swText.includes('cache: "no-cache"'));
+  assert.ok(swText.includes('event.request.mode === "navigate"'));
+});
+
+function createEmitter() {
+  const map = new Map();
+  return {
+    addEventListener(evt, fn) {
+      if (!map.has(evt)) map.set(evt, []);
+      map.get(evt).push(fn);
+    },
+    emit(evt, payload = {}) {
+      for (const fn of map.get(evt) || []) fn(payload);
+    }
+  };
+}
+
+test("SW update lifecycle: waiting, updatefound, SKIP_WAITING, single reload, foreground & online checks", async () => {
+  const swEmitter = createEmitter();
+  const regEmitter = createEmitter();
+  const docEmitter = createEmitter();
+  const winEmitter = createEmitter();
+
+  let registerArgs = null;
+  let updateCallCount = 0;
+  let reloadCount = 0;
+  let updateReadyCount = 0;
+  const postedMessages = [];
+
+  const waitingWorker = {
+    state: "installed",
+    postMessage(msg) {
+      postedMessages.push(msg);
+    }
+  };
+
+  const installingWorker = {
+    state: "installing",
+    ...createEmitter()
+  };
+
+  const mockReg = {
+    waiting: null,
+    installing: null,
+    ...regEmitter,
+    async update() {
+      updateCallCount += 1;
+    }
+  };
+
+  const mockSw = {
+    controller: { state: "activated" },
+    ...swEmitter,
+    async register(url, opts) {
+      registerArgs = { url, opts };
+      return mockReg;
+    },
+    async getRegistration() {
+      return mockReg;
+    }
+  };
+
+  let online = true;
+  const controller = createSwUpdateController({
+    serviceWorker: mockSw,
+    doc: Object.assign(docEmitter, { visibilityState: "visible" }),
+    win: winEmitter,
+    isOnline: () => online,
+    onUpdateReady: () => {
+      updateReadyCount += 1;
+    },
+    onReload: () => {
+      reloadCount += 1;
+    }
+  });
+
+  await controller.init("./sw.js");
+  assert.equal(registerArgs.url, "./sw.js");
+  assert.deepEqual(registerArgs.opts, { updateViaCache: "none" });
+  assert.equal(updateCallCount, 1);
+
+  // Foreground return triggers update()
+  docEmitter.emit("visibilitychange");
+  assert.equal(updateCallCount, 2);
+
+  // Coming back online triggers update()
+  winEmitter.emit("online");
+  assert.equal(updateCallCount, 3);
+
+  // Offline manual check reports offline gracefully
+  online = false;
+  const offRes = await controller.checkForUpdates();
+  assert.equal(offRes.status, "offline");
+  online = true;
+
+  // Up-to-date manual check
+  const okRes = await controller.checkForUpdates();
+  assert.equal(okRes.status, "up-to-date");
+
+  // New worker discovered via updatefound -> installed
+  mockReg.installing = installingWorker;
+  regEmitter.emit("updatefound");
+  assert.equal(updateReadyCount, 0);
+  installingWorker.state = "installed";
+  installingWorker.emit("statechange");
+  assert.equal(updateReadyCount, 1);
+
+  // Waiting worker receives SKIP_WAITING
+  mockReg.waiting = waitingWorker;
+  mockReg.installing = null;
+  const availRes = await controller.checkForUpdates();
+  assert.equal(availRes.status, "update-available");
+  assert.equal(controller.applyUpdate(), true);
+  assert.deepEqual(postedMessages, [{ type: "SKIP_WAITING" }]);
+
+  // Repeated controllerchange events only reload ONCE
+  swEmitter.emit("controllerchange");
+  swEmitter.emit("controllerchange");
+  assert.equal(reloadCount, 1);
 });

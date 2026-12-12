@@ -19,10 +19,10 @@
     <span id="offline-pill" class="offline-pill hidden">Offline</span>
   </header>
 
-  <div id="update-banner" class="top-banner update-banner hidden" role="button" tabindex="0">
-    <span>Update available, tap to refresh</span>
-    <span>↻</span>
-  </div>
+  <button id="update-banner" class="top-banner update-banner hidden" type="button" aria-live="polite" style="width:calc(100% - 32px); font-size:20px;">
+    <span>New update available – Tap to update</span>
+    <span aria-hidden="true">↻</span>
+  </button>
 
   <div id="due-now-banner" class="top-banner due-banner hidden" role="status">
     <span id="due-now-text">Due now</span>
@@ -338,6 +338,16 @@
           <label for="input-import-json" id="lbl-import-json">Restore from Backup (JSON)</label>
           <input id="input-import-json" type="file" accept="application/json,.json" />
         </div>
+      </div>
+
+      <div class="card" style="margin-top:16px;">
+        <h3 style="margin-top:0;">App Updates</h3>
+        <p id="update-status-msg" class="muted" role="status" aria-live="polite" style="margin-top:0;">
+          Updates are checked automatically when online. Your data is always kept safe.
+        </p>
+        <button id="btn-check-updates" class="btn btn-secondary btn-block" type="button">
+          Check for updates
+        </button>
       </div>
 
       <div id="settings-disclaimer" class="disclaimer-box">

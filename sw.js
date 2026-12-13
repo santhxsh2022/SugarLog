@@ -1,5 +1,5 @@
 const CACHE_PREFIX = "sugar-log-pwa-";
-const CACHE_NAME = "sugar-log-pwa-v8";
+const CACHE_NAME = "sugar-log-pwa-v9";
 
 const ASSETS = [
   "./",

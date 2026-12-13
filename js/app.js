@@ -11,6 +11,7 @@ import {
   exportAllData,
   importAllData,
   evaluateSugarStatus,
+  normalizeFoodLog,
   requestPersistentStorage,
   uid
 } from "./db.js";
@@ -93,6 +94,10 @@ let activeMealMedsContext = null; // { mealKey, dateKey }
 let swUpdater = null;
 let currentScreen = "home";
 let pendingPinCallback = null;
+let adminEditDateKey = "";
+let adminCategoryFilter = "all"; // "all" | "sugar" | "meals" | "meds"
+let adminSugarModalState = null; // { id, returnScreen }
+let adminFoodModalState = null; // { id, photoDataUrl, createdAt, returnScreen }
 
 // ---- Date / Time Helpers ----
 export function getLocalDateKey(date = new Date()) {
@@ -106,6 +111,26 @@ export function getDaysAgoKey(daysAgo = 0, baseDate = new Date()) {
   const d = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate());
   d.setDate(d.getDate() - Number(daysAgo || 0));
   return getLocalDateKey(d);
+}
+
+function shiftDateKey(dateKey, deltaDays = 0) {
+  const parts = String(dateKey || "").split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return getLocalDateKey();
+  const d = new Date(parts[0], parts[1] - 1, parts[2] + deltaDays);
+  return getLocalDateKey(d);
+}
+
+function parseDateKeyToLocalDate(dateKey) {
+  const parts = String(dateKey || "").split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return new Date();
+  return new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0);
+}
+
+function getDefaultTimeForSugarSlot(slotKey, dateKey) {
+  if (dateKey === getLocalDateKey()) return getLocalTimeInputValue(new Date());
+  const configured = appSettings?.sugarReminderTimes?.[slotKey];
+  if (configured) return configured;
+  return { fasting: "07:30", afterBreakfast: "10:30", afterLunchDinner: "15:00", bedtime: "22:00" }[slotKey] || "08:00";
 }
 
 function getLocalDateTimeInputValue(date = new Date()) {
@@ -193,6 +218,10 @@ async function toggleFullscreen() {
 
 // ---- Navigation ----
 function showScreen(screenName) {
+  if (screenName === "admin" && !isAdminUnlocked()) {
+    openPinModal(() => showScreen("admin"));
+    return;
+  }
   currentScreen = screenName;
   triggerHaptic(10);
   document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
@@ -212,6 +241,7 @@ function showScreen(screenName) {
   if (screenName === "history") renderHistoryScreen();
   if (screenName === "report") renderReportScreen();
   if (screenName === "settings") renderSettingsScreen();
+  if (screenName === "admin") renderAdminScreen();
 }
 
 // ---- Compact Expandable Due-Now Pill ----
@@ -768,15 +798,27 @@ function compressImageFile(file) {
 }
 
 async function renderFoodScreen() {
-  document.getElementById("food-time").value = getLocalTimeInputValue(new Date());
+  const unlocked = isAdminUnlocked();
+  const dateGroup = document.getElementById("food-admin-date-group");
+  const dateInput = document.getElementById("food-date");
+  if (dateGroup) dateGroup.classList.toggle("hidden", !unlocked);
   const todayKey = getLocalDateKey();
-  const meals = await getByDate("foodLogs", todayKey);
+  if (dateInput && !dateInput.value) dateInput.value = todayKey;
+
+  document.getElementById("food-time").value = getLocalTimeInputValue(new Date());
+  const targetKey = unlocked && dateInput?.value ? dateInput.value : todayKey;
+  const headingEl = document.getElementById("today-meals-heading");
+  if (headingEl) {
+    headingEl.textContent = targetKey === todayKey ? t("todayMealsTitle") : `Meals for ${formatReadableDate(targetKey)}`;
+  }
+
+  const meals = (await getByDate("foodLogs", targetKey)).filter((m) => m.dateKey === targetKey);
   meals.sort((a, b) => (b.time || "").localeCompare(a.time || ""));
 
   const list = document.getElementById("today-meals-list");
   list.innerHTML = "";
   if (!meals.length) {
-    list.innerHTML = `<div class="card muted">${escapeHtml(t("noMealsToday"))}</div>`;
+    list.innerHTML = `<div class="card muted">${escapeHtml(targetKey === todayKey ? t("noMealsToday") : `No meals logged for ${formatReadableDate(targetKey)}.`)}</div>`;
     return;
   }
 
@@ -787,14 +829,23 @@ async function renderFoodScreen() {
     card.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:start; gap:8px;">
         <div>
-          <div class="card-title">${escapeHtml(m.mealType)} · ${escapeHtml(m.time || "")}</div>
+          <div class="card-title">${escapeHtml(m.mealType)} · ${escapeHtml(formatTime12h(m.time || "") || m.time || "")}</div>
           <div>${escapeHtml(desc)}</div>
         </div>
-        <button class="btn btn-danger btn-sm" type="button">${escapeHtml(t("deleteBtn"))}</button>
+        <div style="display:flex; gap:6px; flex-shrink:0;">
+          ${unlocked ? `<button class="btn btn-secondary btn-sm btn-edit-meal" type="button">${escapeHtml(t("editBtn"))}</button>` : ""}
+          <button class="btn btn-danger btn-sm btn-del-meal" type="button">${escapeHtml(t("deleteBtn"))}</button>
+        </div>
       </div>
       ${m.photoDataUrl ? `<img class="food-thumb" src="${m.photoDataUrl}" alt="Meal photo" />` : ""}
     `;
-    card.querySelector("button").addEventListener("click", async () => {
+    const editBtn = card.querySelector(".btn-edit-meal");
+    if (editBtn) {
+      editBtn.addEventListener("click", () => {
+        openAdminFoodModal({ existing: m, dateKey: m.dateKey, returnScreen: "food" });
+      });
+    }
+    card.querySelector(".btn-del-meal").addEventListener("click", async () => {
       await deleteItem("foodLogs", m.id);
       renderFoodScreen();
     });
@@ -809,7 +860,8 @@ async function handleFoodSubmit(e) {
   const description = document.getElementById("food-desc").value.trim();
   if (!description) return;
 
-  const dateKey = getLocalDateKey();
+  const dateInput = document.getElementById("food-date");
+  const dateKey = isAdminUnlocked() && dateInput?.value ? dateInput.value : getLocalDateKey();
   await putItem("foodLogs", {
     id: uid(),
     dateKey,
@@ -1019,6 +1071,9 @@ async function renderHistoryScreen() {
   document.getElementById("btn-hist-30").classList.toggle("active", historyDaysRange === 30);
   document.getElementById("btn-hist-all").classList.toggle("active", historyDaysRange === "all");
 
+  const unlocked = isAdminUnlocked();
+  document.getElementById("btn-hist-admin-any-day")?.classList.toggle("hidden", !unlocked);
+
   const [allSugar, allFood, allMeds, allMedLogs] = await Promise.all([
     getAll("sugarLogs"),
     getAll("foodLogs"),
@@ -1122,6 +1177,65 @@ async function renderHistoryScreen() {
           .join(", ")
       : "None logged";
 
+    let adminSectionHtml = "";
+    if (unlocked) {
+      const sortedDaySugar = [...daySugar].sort((a, b) => (a.dateTime || "").localeCompare(b.dateTime || ""));
+      const sortedDayFood = [...dayFood].sort((a, b) => (a.time || "").localeCompare(b.time || ""));
+      const slotMap = { fasting: "Fasting", afterBreakfast: "After Breakfast", afterLunchDinner: "After Lunch / Dinner", bedtime: "Bedtime" };
+      const sugarRows = sortedDaySugar.length
+        ? sortedDaySugar
+            .map(
+              (s) => `
+                <div class="hist-entry-row">
+                  <span><strong>${escapeHtml(slotMap[s.slot] || s.slot)}:</strong> ${escapeHtml(s.value)} mg/dL (${escapeHtml(formatTime12h(s.dateTime ? s.dateTime.slice(11, 16) : ""))})</span>
+                  <button class="btn btn-secondary btn-sm hist-edit-sugar" data-id="${escapeHtml(s.id)}" type="button">Edit</button>
+                </div>`
+            )
+            .join("")
+        : `<div class="muted">No sugar readings on this day.</div>`;
+      const mealRows = sortedDayFood.length
+        ? sortedDayFood
+            .map(
+              (f) => `
+                <div class="hist-entry-row">
+                  <span><strong>${escapeHtml(f.mealType)} (${escapeHtml(formatTime12h(f.time || ""))}):</strong> ${escapeHtml(f.status === "skipped" ? "Skipped" : f.description)}</span>
+                  <button class="btn btn-secondary btn-sm hist-edit-food" data-id="${escapeHtml(f.id)}" type="button">Edit</button>
+                </div>`
+            )
+            .join("")
+        : `<div class="muted">No meals logged on this day.</div>`;
+
+      adminSectionHtml = `
+        <div class="hist-timeline-section">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
+            <strong>🩸 Sugar Readings</strong>
+            <button class="btn btn-primary btn-sm hist-add-sugar" type="button">+ Add Sugar</button>
+          </div>
+          ${sugarRows}
+        </div>
+        <div class="hist-timeline-section">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:4px;">
+            <strong>🍽️ Meals</strong>
+            <button class="btn btn-primary btn-sm hist-add-food" type="button">+ Add Meal</button>
+          </div>
+          ${mealRows}
+        </div>
+        <div class="hist-timeline-section">
+          <div><strong>💊 Medicines taken:</strong> ${medsHtml}</div>
+          <div class="btn-row" style="margin-top:8px;">
+            <button class="btn btn-primary btn-sm btn-admin-open-day" type="button">Edit Day in Admin Tab</button>
+            <button class="btn btn-secondary btn-sm btn-share-day" type="button">Share This Day's Report</button>
+          </div>
+        </div>
+      `;
+    } else {
+      adminSectionHtml = `
+        <div><strong>Meals:</strong> ${foodHtml}</div>
+        <div><strong>Medicines taken:</strong> ${medsHtml}</div>
+        <button class="btn btn-secondary btn-sm btn-share-day" type="button" style="margin-top:4px;">Share This Day's Report</button>
+      `;
+    }
+
     const card = document.createElement("div");
     card.className = "hist-day-card";
     card.innerHTML = `
@@ -1133,9 +1247,7 @@ async function renderHistoryScreen() {
         <div class="hist-sugar-pills">${pillsHtml}</div>
       </button>
       <div class="hist-day-details ${isExpanded ? "" : "hidden"}">
-        <div><strong>Meals:</strong> ${foodHtml}</div>
-        <div><strong>Medicines taken:</strong> ${medsHtml}</div>
-        <button class="btn btn-secondary btn-sm btn-share-day" type="button" style="margin-top:4px;">Share This Day's Report</button>
+        ${adminSectionHtml}
       </div>
     `;
 
@@ -1150,6 +1262,31 @@ async function renderHistoryScreen() {
       document.getElementById("report-date").value = dk;
       showScreen("report");
     });
+
+    if (unlocked) {
+      card.querySelector(".btn-admin-open-day")?.addEventListener("click", () => {
+        adminEditDateKey = dk;
+        showScreen("admin");
+      });
+      card.querySelector(".hist-add-sugar")?.addEventListener("click", () => {
+        openAdminSugarModal({ dateKey: dk, returnScreen: "history" });
+      });
+      card.querySelector(".hist-add-food")?.addEventListener("click", () => {
+        openAdminFoodModal({ dateKey: dk, returnScreen: "history" });
+      });
+      card.querySelectorAll(".hist-edit-sugar").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const item = daySugar.find((s) => s.id === btn.dataset.id);
+          if (item) openAdminSugarModal({ existing: item, dateKey: dk, returnScreen: "history" });
+        });
+      });
+      card.querySelectorAll(".hist-edit-food").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const item = dayFood.find((f) => f.id === btn.dataset.id);
+          if (item) openAdminFoodModal({ existing: item, dateKey: dk, returnScreen: "history" });
+        });
+      });
+    }
 
     daysEl.appendChild(card);
   }
@@ -1346,6 +1483,442 @@ function applyAdminSettingsLockUI() {
   if (importInput) importInput.disabled = !unlocked;
 }
 
+function syncAdminUI() {
+  const unlocked = isAdminUnlocked();
+  document.getElementById("nav-admin-tab")?.classList.toggle("hidden", !unlocked);
+  document.querySelector(".bottom-nav")?.classList.toggle("admin-nav-active", unlocked);
+  document.getElementById("food-admin-date-group")?.classList.toggle("hidden", !unlocked);
+  document.getElementById("btn-hist-admin-any-day")?.classList.toggle("hidden", !unlocked);
+  applyAdminSettingsLockUI();
+  if (!unlocked && currentScreen === "admin") {
+    showScreen("home");
+    return;
+  }
+  if (["food", "history", "medicines", "settings", "admin"].includes(currentScreen)) {
+    refreshActiveScreen();
+  }
+}
+
+function lockAdminSession() {
+  setAdminUnlocked(false);
+  document.getElementById("admin-sugar-modal")?.classList.remove("open");
+  document.getElementById("admin-food-modal")?.classList.remove("open");
+  syncAdminUI();
+  showToast("Admin mode locked.");
+}
+
+function updateAdminSugarModalStatus() {
+  const box = document.getElementById("admin-sugar-modal-status");
+  if (!box) return;
+  const val = Number(document.getElementById("admin-sugar-value").value);
+  if (!val || Number.isNaN(val)) {
+    box.className = "alert hidden";
+    box.textContent = "";
+    return;
+  }
+  const st = evaluateSugarStatus(val, appSettings?.ranges);
+  box.className = "alert";
+  if (st === "red") {
+    box.classList.add("alert-red");
+    box.innerHTML = `${escapeHtml(t("statusRed"))} (${val} mg/dL). <strong>${escapeHtml(t("contactDoctorAlert"))}</strong>`;
+  } else if (st === "yellow") {
+    box.classList.add("alert-yellow");
+    box.textContent = `${t("statusYellow")} (${val} mg/dL).`;
+  } else if (st === "green") {
+    box.classList.add("alert-green");
+    box.textContent = `${t("statusGreen")} (${val} mg/dL).`;
+  } else {
+    box.classList.add("alert-info");
+    box.textContent = `${t("statusNeutral")} (${val} mg/dL).`;
+  }
+}
+
+function openAdminSugarModal({ slotKey = "fasting", dateKey = getLocalDateKey(), existing = null, returnScreen = currentScreen } = {}) {
+  if (!isAdminUnlocked()) {
+    openPinModal(() => openAdminSugarModal({ slotKey, dateKey, existing, returnScreen }));
+    return;
+  }
+  const chosenDate = existing?.dateKey || dateKey || getLocalDateKey();
+  const chosenSlot = existing?.slot || slotKey || "fasting";
+  const chosenTime = existing?.dateTime && existing.dateTime.length >= 16
+    ? existing.dateTime.slice(11, 16)
+    : getDefaultTimeForSugarSlot(chosenSlot, chosenDate);
+
+  adminSugarModalState = {
+    id: existing?.id || null,
+    createdAt: existing?.createdAt || null,
+    returnScreen
+  };
+
+  document.getElementById("admin-sugar-modal-title").textContent = existing ? "Edit Sugar Reading" : "Add Sugar Reading";
+  document.getElementById("admin-sugar-date").value = chosenDate;
+  document.getElementById("admin-sugar-time").value = chosenTime;
+  document.getElementById("admin-sugar-slot").value = chosenSlot;
+  document.getElementById("admin-sugar-value").value = existing ? existing.value : "";
+  document.getElementById("admin-sugar-note").value = existing?.note || "";
+  document.getElementById("btn-admin-sugar-delete").classList.toggle("hidden", !existing);
+  updateAdminSugarModalStatus();
+
+  document.getElementById("admin-sugar-modal").classList.add("open");
+  setTimeout(() => document.getElementById("admin-sugar-value").focus(), 40);
+}
+
+async function handleAdminSugarSubmit(e) {
+  e.preventDefault();
+  if (!isAdminUnlocked()) return;
+  const dateKey = document.getElementById("admin-sugar-date").value || getLocalDateKey();
+  const time = document.getElementById("admin-sugar-time").value || "08:00";
+  const slot = document.getElementById("admin-sugar-slot").value;
+  const value = Number(document.getElementById("admin-sugar-value").value);
+  const note = document.getElementById("admin-sugar-note").value.trim();
+  if (!value || Number.isNaN(value)) return;
+
+  await putItem("sugarLogs", {
+    id: adminSugarModalState?.id || uid(),
+    dateKey,
+    slot,
+    value,
+    dateTime: `${dateKey}T${time}`,
+    note,
+    createdAt: adminSugarModalState?.createdAt || new Date().toISOString()
+  });
+
+  if (dateKey === getLocalDateKey()) {
+    dismissReminderForToday(`sugar_${slot}_${dateKey}`, dateKey);
+  }
+  adminEditDateKey = dateKey;
+  document.getElementById("admin-sugar-modal").classList.remove("open");
+  adminSugarModalState = null;
+  showSuccessAnimation(`${value} mg/dL`);
+  refreshActiveScreen();
+}
+
+function openAdminFoodModal({ dateKey = getLocalDateKey(), existing = null, returnScreen = currentScreen } = {}) {
+  if (!isAdminUnlocked()) {
+    openPinModal(() => openAdminFoodModal({ dateKey, existing, returnScreen }));
+    return;
+  }
+  const chosenDate = existing?.dateKey || dateKey || getLocalDateKey();
+  const norm = existing ? normalizeFoodLog(existing) : null;
+  const photo = norm?.photoDataUrl || "";
+
+  adminFoodModalState = {
+    id: norm?.id || null,
+    photoDataUrl: photo,
+    createdAt: norm?.createdAt || null,
+    returnScreen
+  };
+
+  document.getElementById("admin-food-modal-title").textContent = norm ? "Edit Meal" : "Add Meal";
+  document.getElementById("admin-food-date").value = chosenDate;
+  document.getElementById("admin-food-time").value = norm?.time || getLocalTimeInputValue(new Date());
+  document.getElementById("admin-food-meal-type").value = norm?.mealType || "Breakfast";
+  document.getElementById("admin-food-status").value = norm?.status || "eaten";
+  document.getElementById("admin-food-desc").value = norm ? (norm.description || "") : "";
+  document.getElementById("admin-food-photo").value = "";
+
+  const prev = document.getElementById("admin-food-photo-preview");
+  const removeBtn = document.getElementById("btn-admin-food-remove-photo");
+  if (photo) {
+    prev.src = photo;
+    prev.classList.remove("hidden");
+    removeBtn.classList.remove("hidden");
+  } else {
+    prev.classList.add("hidden");
+    removeBtn.classList.add("hidden");
+  }
+  document.getElementById("btn-admin-food-delete").classList.toggle("hidden", !norm);
+  document.getElementById("admin-food-modal").classList.add("open");
+}
+
+async function handleAdminFoodSubmit(e) {
+  e.preventDefault();
+  if (!isAdminUnlocked()) return;
+  const dateKey = document.getElementById("admin-food-date").value || getLocalDateKey();
+  const time = document.getElementById("admin-food-time").value || "08:30";
+  const mealType = document.getElementById("admin-food-meal-type").value;
+  const status = document.getElementById("admin-food-status").value || "eaten";
+  const rawDesc = document.getElementById("admin-food-desc").value.trim();
+  const description = status === "skipped" ? rawDesc || "Skipped" : rawDesc;
+  if (!description) return;
+
+  await putItem("foodLogs", {
+    id: adminFoodModalState?.id || uid(),
+    dateKey,
+    mealType,
+    time,
+    description,
+    status,
+    photoDataUrl: adminFoodModalState?.photoDataUrl || "",
+    createdAt: adminFoodModalState?.createdAt || new Date().toISOString()
+  });
+
+  if (MEAL_CHECK_LIST.includes(mealType)) {
+    const checkSugarAt =
+      status === "skipped" ? null : addMinutesToHHMM(time, appSettings?.postMealGapMinutes || 120);
+    await putItem("mealPrompts", {
+      id: `${dateKey}_${mealType}`,
+      dateKey,
+      mealType,
+      status,
+      mealTime: status === "skipped" ? "" : time,
+      checkSugarAt
+    });
+  }
+
+  adminEditDateKey = dateKey;
+  document.getElementById("admin-food-modal").classList.remove("open");
+  adminFoodModalState = null;
+  showSuccessAnimation("Meal Saved");
+  refreshActiveScreen();
+}
+
+async function renderAdminScreen() {
+  const unlocked = isAdminUnlocked();
+  document.getElementById("admin-screen-locked")?.classList.toggle("hidden", unlocked);
+  document.getElementById("admin-editor-body")?.classList.toggle("hidden", !unlocked);
+  if (!unlocked) return;
+
+  const todayKey = getLocalDateKey();
+  const yesterdayKey = getDaysAgoKey(1);
+  if (!adminEditDateKey) adminEditDateKey = todayKey;
+
+  const dateInput = document.getElementById("admin-edit-date");
+  if (dateInput) dateInput.value = adminEditDateKey;
+  document.getElementById("admin-date-readable").textContent = formatReadableDate(adminEditDateKey);
+  document.getElementById("btn-admin-yesterday")?.classList.toggle("active", adminEditDateKey === yesterdayKey);
+  document.getElementById("btn-admin-today")?.classList.toggle("active", adminEditDateKey === todayKey);
+
+  // Category visibility & segmented toggle
+  const cats = ["all", "sugar", "meals", "meds"];
+  for (const c of cats) {
+    document.getElementById(`btn-admin-cat-${c}`)?.classList.toggle("active", adminCategoryFilter === c);
+  }
+  document.getElementById("admin-sugar-section").classList.toggle("hidden", adminCategoryFilter !== "all" && adminCategoryFilter !== "sugar");
+  document.getElementById("admin-food-section").classList.toggle("hidden", adminCategoryFilter !== "all" && adminCategoryFilter !== "meals");
+  document.getElementById("admin-meds-section").classList.toggle("hidden", adminCategoryFilter !== "all" && adminCategoryFilter !== "meds");
+
+  const [rawSugar, rawFood, medicines, rawMedLogs] = await Promise.all([
+    getByDate("sugarLogs", adminEditDateKey),
+    getByDate("foodLogs", adminEditDateKey),
+    getAll("medicines"),
+    getByDate("medicineLogs", adminEditDateKey)
+  ]);
+
+  const daySugar = rawSugar.filter((s) => s.dateKey === adminEditDateKey);
+  const dayFood = rawFood.filter((f) => f.dateKey === adminEditDateKey).sort((a, b) => (a.time || "").localeCompare(b.time || ""));
+  const dayMedLogs = rawMedLogs.filter((m) => m.dateKey === adminEditDateKey);
+  const ranges = appSettings?.ranges;
+
+  // 1. Render Sugar slots for selected date
+  const sugarListEl = document.getElementById("admin-sugar-list");
+  sugarListEl.innerHTML = "";
+  for (const slot of SUGAR_SLOTS) {
+    const slotReadings = daySugar
+      .filter((s) => s.slot === slot.key)
+      .sort((a, b) => (a.dateTime || "").localeCompare(b.dateTime || ""));
+    if (!slotReadings.length) {
+      const row = document.createElement("div");
+      row.className = "admin-row";
+      row.innerHTML = `
+        <div class="admin-row-info">
+          <div class="card-title">${escapeHtml(t(slot.labelKey))}</div>
+          <div class="muted">Not logged</div>
+        </div>
+        <div class="admin-row-actions">
+          <button class="btn btn-primary btn-sm btn-add-slot" type="button">+ Add</button>
+        </div>
+      `;
+      row.querySelector(".btn-add-slot").addEventListener("click", () => {
+        openAdminSugarModal({ slotKey: slot.key, dateKey: adminEditDateKey, returnScreen: "admin" });
+      });
+      sugarListEl.appendChild(row);
+    } else {
+      for (const r of slotReadings) {
+        const st = evaluateSugarStatus(Number(r.value), ranges);
+        const badgeCls = st === "red" ? "badge-missed" : st === "yellow" ? "badge-upcoming" : st === "green" ? "badge-taken" : "badge-due";
+        const tPart = r.dateTime && r.dateTime.length >= 16 ? formatTime12h(r.dateTime.slice(11, 16)) : "";
+        const row = document.createElement("div");
+        row.className = "admin-row";
+        row.innerHTML = `
+          <div class="admin-row-info">
+            <div class="card-title">${escapeHtml(t(slot.labelKey))} · <span class="badge ${badgeCls}">${escapeHtml(r.value)} mg/dL</span></div>
+            <div class="muted">${escapeHtml(tPart)}${r.note ? ` · ${escapeHtml(r.note)}` : ""}</div>
+          </div>
+          <div class="admin-row-actions">
+            <button class="btn btn-secondary btn-sm btn-edit-s" type="button">Edit</button>
+            <button class="btn btn-danger btn-sm btn-del-s" type="button">Delete</button>
+          </div>
+        `;
+        row.querySelector(".btn-edit-s").addEventListener("click", () => {
+          openAdminSugarModal({ existing: r, dateKey: adminEditDateKey, returnScreen: "admin" });
+        });
+        row.querySelector(".btn-del-s").addEventListener("click", async () => {
+          if (!confirm(`Delete ${t(slot.labelKey)} reading (${r.value} mg/dL)?`)) return;
+          await deleteItem("sugarLogs", r.id);
+          showToast("Sugar reading deleted.");
+          renderAdminScreen();
+        });
+        sugarListEl.appendChild(row);
+      }
+    }
+  }
+
+  // 2. Render Food / Meals for selected date
+  const foodListEl = document.getElementById("admin-food-list");
+  foodListEl.innerHTML = "";
+  if (!dayFood.length) {
+    foodListEl.innerHTML = `<div class="muted">No meals logged for ${escapeHtml(formatReadableDate(adminEditDateKey))}. Tap "+ Add Meal" above.</div>`;
+  } else {
+    for (const f of dayFood) {
+      const desc = f.status === "skipped" ? "Skipped" : f.description;
+      const row = document.createElement("div");
+      row.className = "admin-row";
+      row.innerHTML = `
+        <div class="admin-row-info">
+          <div class="card-title">${escapeHtml(f.mealType)} · ${escapeHtml(formatTime12h(f.time || "") || f.time || "")}${f.status === "skipped" ? ' <span class="badge badge-missed">Skipped</span>' : ""}</div>
+          <div class="muted">${escapeHtml(desc)}</div>
+          ${f.photoDataUrl ? `<img class="food-thumb" src="${f.photoDataUrl}" alt="Meal photo" />` : ""}
+        </div>
+        <div class="admin-row-actions">
+          <button class="btn btn-secondary btn-sm btn-edit-f" type="button">Edit</button>
+          <button class="btn btn-danger btn-sm btn-del-f" type="button">Delete</button>
+        </div>
+      `;
+      row.querySelector(".btn-edit-f").addEventListener("click", () => {
+        openAdminFoodModal({ existing: f, dateKey: adminEditDateKey, returnScreen: "admin" });
+      });
+      row.querySelector(".btn-del-f").addEventListener("click", async () => {
+        if (!confirm(`Delete ${f.mealType} log on ${formatReadableDate(adminEditDateKey)}?`)) return;
+        await deleteItem("foodLogs", f.id);
+        showToast("Meal deleted.");
+        renderAdminScreen();
+      });
+      foodListEl.appendChild(row);
+    }
+  }
+
+  // 3. Render Medicine Doses for selected date
+  const medsListEl = document.getElementById("admin-meds-list");
+  medsListEl.innerHTML = "";
+  const refDate = parseDateKeyToLocalDate(adminEditDateKey);
+  const mealGroups = groupDosesByMeal(medicines, dayMedLogs, refDate, appSettings?.mealTimes);
+  const renderedLogIds = new Set();
+  let totalScheduled = 0;
+
+  for (const cat of MEAL_CATEGORIES) {
+    const items = mealGroups[cat.key];
+    if (!items.length) continue;
+    totalScheduled += items.length;
+
+    const sub = document.createElement("div");
+    sub.style.marginBottom = "10px";
+    sub.innerHTML = `<div class="muted" style="font-weight:800; margin-bottom:6px;">${cat.icon} ${escapeHtml(cat.label)}</div>`;
+
+    for (const item of items) {
+      const log = item.log;
+      if (log?.id) renderedLogIds.add(log.id);
+      const logId = `${adminEditDateKey}_${item.med.id}_${item.doseIndex}`;
+      const statusHtml = log?.status === "taken"
+        ? `<span class="badge badge-taken">✓ Taken</span>`
+        : log?.status === "missed"
+        ? `<span class="badge badge-missed">✕ Missed</span>`
+        : `<span class="badge badge-upcoming">Not logged</span>`;
+
+      const row = document.createElement("div");
+      row.className = "admin-row";
+      row.innerHTML = `
+        <div class="admin-row-info">
+          <div class="card-title">${escapeHtml(item.med.name)} ${statusHtml}</div>
+          <div class="muted">${escapeHtml(item.med.dose)} · Sched ${escapeHtml(formatTime12h(item.timeStr))}</div>
+        </div>
+        <div class="admin-row-actions">
+          ${log?.status === "taken" ? `<input class="admin-time-inline" type="time" value="${escapeHtml(log.takenAt || item.timeStr)}" aria-label="Taken time" />` : `<button class="btn btn-success btn-sm btn-adm-taken" type="button">✓ Taken</button>`}
+          ${log?.status !== "missed" ? `<button class="btn btn-missed-outline btn-sm btn-adm-missed" type="button">✕ Missed</button>` : ""}
+          ${log ? `<button class="btn btn-secondary btn-sm btn-adm-clear" type="button">Clear</button>` : ""}
+        </div>
+      `;
+
+      row.querySelector(".btn-adm-taken")?.addEventListener("click", async () => {
+        const defaultTaken = adminEditDateKey === todayKey ? getLocalTimeInputValue(new Date()) : item.timeStr;
+        await putItem("medicineLogs", {
+          id: logId,
+          dateKey: adminEditDateKey,
+          medicineId: item.med.id,
+          doseIndex: item.doseIndex,
+          scheduledTime: item.timeStr,
+          takenAt: defaultTaken,
+          status: "taken"
+        });
+        showToast(`${item.med.name} marked Taken`);
+        renderAdminScreen();
+      });
+
+      row.querySelector(".admin-time-inline")?.addEventListener("change", async (ev) => {
+        const newTime = ev.target.value || item.timeStr;
+        await putItem("medicineLogs", {
+          id: logId,
+          dateKey: adminEditDateKey,
+          medicineId: item.med.id,
+          doseIndex: item.doseIndex,
+          scheduledTime: item.timeStr,
+          takenAt: newTime,
+          status: "taken"
+        });
+        showToast(`Updated taken time to ${formatTime12h(newTime)}`);
+      });
+
+      row.querySelector(".btn-adm-missed")?.addEventListener("click", async () => {
+        await putItem("medicineLogs", {
+          id: logId,
+          dateKey: adminEditDateKey,
+          medicineId: item.med.id,
+          doseIndex: item.doseIndex,
+          scheduledTime: item.timeStr,
+          takenAt: "",
+          status: "missed"
+        });
+        showToast(`${item.med.name} marked Missed`);
+        renderAdminScreen();
+      });
+
+      row.querySelector(".btn-adm-clear")?.addEventListener("click", async () => {
+        await deleteItem("medicineLogs", log.id);
+        showToast("Dose log cleared.");
+        renderAdminScreen();
+      });
+
+      sub.appendChild(row);
+    }
+    medsListEl.appendChild(sub);
+  }
+
+  // Also show any orphaned medicine logs from removed medicines on that date so Admin can clean them
+  const orphans = dayMedLogs.filter((l) => !renderedLogIds.has(l.id));
+  for (const ol of orphans) {
+    const row = document.createElement("div");
+    row.className = "admin-row";
+    row.innerHTML = `
+      <div class="admin-row-info">
+        <div class="card-title">Logged Dose (${escapeHtml(ol.status || "logged")})</div>
+        <div class="muted">${ol.takenAt ? `At ${escapeHtml(formatTime12h(ol.takenAt))}` : `Scheduled ${escapeHtml(formatTime12h(ol.scheduledTime || ""))}`}</div>
+      </div>
+      <div class="admin-row-actions">
+        <button class="btn btn-danger btn-sm btn-del-orphan" type="button">Delete</button>
+      </div>
+    `;
+    row.querySelector(".btn-del-orphan").addEventListener("click", async () => {
+      await deleteItem("medicineLogs", ol.id);
+      renderAdminScreen();
+    });
+    medsListEl.appendChild(row);
+  }
+
+  if (!totalScheduled && !orphans.length) {
+    medsListEl.innerHTML = `<div class="muted">No scheduled medicines configured.</div>`;
+  }
+}
+
 function openPinModal(onSuccess) {
   pendingPinCallback = onSuccess || null;
   document.getElementById("pin-error").classList.add("hidden");
@@ -1381,6 +1954,7 @@ function refreshActiveScreen() {
   else if (currentScreen === "history") renderHistoryScreen();
   else if (currentScreen === "report") renderReportScreen();
   else if (currentScreen === "settings") renderSettingsScreen();
+  else if (currentScreen === "admin") renderAdminScreen();
 }
 
 function parseOptionalNumber(val) {
@@ -1815,12 +2389,13 @@ async function init() {
   document.getElementById("btn-settings-unlock-pin").addEventListener("click", () => {
     openPinModal(() => renderSettingsScreen());
   });
-  document.getElementById("btn-settings-lock-pin").addEventListener("click", () => {
-    setAdminUnlocked(false);
-    applyAdminSettingsLockUI();
-    renderMedicinesScreen();
-    showToast("Admin mode locked.");
+  document.getElementById("btn-settings-open-admin")?.addEventListener("click", () => showScreen("admin"));
+  document.getElementById("btn-settings-lock-pin").addEventListener("click", lockAdminSession);
+  document.getElementById("btn-admin-lock")?.addEventListener("click", lockAdminSession);
+  document.getElementById("btn-admin-unlock-pin")?.addEventListener("click", () => {
+    openPinModal(() => renderAdminScreen());
   });
+  document.getElementById("btn-hist-admin-any-day")?.addEventListener("click", () => showScreen("admin"));
   document.getElementById("btn-history-open-report").addEventListener("click", () => showScreen("report"));
   document.getElementById("btn-home-send-report").addEventListener("click", () => {
     reportMode = "daily";
@@ -1872,6 +2447,7 @@ async function init() {
 
   // Food form
   document.getElementById("food-form").addEventListener("submit", handleFoodSubmit);
+  document.getElementById("food-date")?.addEventListener("change", renderFoodScreen);
   document.getElementById("food-photo").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -2011,9 +2587,8 @@ async function init() {
     }
     setAdminUnlocked(true);
     document.getElementById("pin-modal").classList.remove("open");
-    applyAdminSettingsLockUI();
-    renderMedicinesScreen();
-    showToast("Admin mode unlocked.");
+    syncAdminUI();
+    showToast("Admin mode unlocked — Admin tab added.");
     if (pendingPinCallback) {
       const cb = pendingPinCallback;
       pendingPinCallback = null;
@@ -2023,6 +2598,102 @@ async function init() {
   document.getElementById("btn-pin-cancel").addEventListener("click", () => {
     pendingPinCallback = null;
     document.getElementById("pin-modal").classList.remove("open");
+  });
+
+  // Admin Day Editor controls & modals
+  document.getElementById("admin-edit-date")?.addEventListener("change", (e) => {
+    if (e.target.value) {
+      adminEditDateKey = e.target.value;
+      renderAdminScreen();
+    }
+  });
+  document.getElementById("btn-admin-prev-day")?.addEventListener("click", () => {
+    adminEditDateKey = shiftDateKey(adminEditDateKey || getLocalDateKey(), -1);
+    renderAdminScreen();
+  });
+  document.getElementById("btn-admin-next-day")?.addEventListener("click", () => {
+    adminEditDateKey = shiftDateKey(adminEditDateKey || getLocalDateKey(), 1);
+    renderAdminScreen();
+  });
+  document.getElementById("btn-admin-yesterday")?.addEventListener("click", () => {
+    adminEditDateKey = getDaysAgoKey(1);
+    renderAdminScreen();
+  });
+  document.getElementById("btn-admin-today")?.addEventListener("click", () => {
+    adminEditDateKey = getLocalDateKey();
+    renderAdminScreen();
+  });
+  for (const cat of ["all", "sugar", "meals", "meds"]) {
+    document.getElementById(`btn-admin-cat-${cat}`)?.addEventListener("click", () => {
+      adminCategoryFilter = cat;
+      renderAdminScreen();
+    });
+  }
+  document.getElementById("btn-admin-add-sugar")?.addEventListener("click", () => {
+    openAdminSugarModal({ dateKey: adminEditDateKey || getLocalDateKey(), returnScreen: "admin" });
+  });
+  document.getElementById("btn-admin-add-food")?.addEventListener("click", () => {
+    openAdminFoodModal({ dateKey: adminEditDateKey || getLocalDateKey(), returnScreen: "admin" });
+  });
+
+  // Admin Sugar Edit modal events
+  document.getElementById("admin-sugar-value")?.addEventListener("input", updateAdminSugarModalStatus);
+  document.getElementById("admin-sugar-form")?.addEventListener("submit", handleAdminSugarSubmit);
+  document.getElementById("btn-admin-sugar-cancel")?.addEventListener("click", () => {
+    document.getElementById("admin-sugar-modal").classList.remove("open");
+    adminSugarModalState = null;
+  });
+  document.getElementById("btn-admin-sugar-delete")?.addEventListener("click", async () => {
+    if (!adminSugarModalState?.id) return;
+    if (!confirm("Delete this sugar reading?")) return;
+    await deleteItem("sugarLogs", adminSugarModalState.id);
+    document.getElementById("admin-sugar-modal").classList.remove("open");
+    adminSugarModalState = null;
+    showToast("Sugar reading deleted.");
+    refreshActiveScreen();
+  });
+
+  // Admin Food Edit modal events
+  document.getElementById("admin-food-status")?.addEventListener("change", (e) => {
+    const descEl = document.getElementById("admin-food-desc");
+    if (e.target.value === "skipped" && !descEl.value.trim()) {
+      descEl.value = "Skipped";
+    } else if (e.target.value === "eaten" && descEl.value.trim() === "Skipped") {
+      descEl.value = "";
+    }
+  });
+  document.getElementById("admin-food-photo")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !adminFoodModalState) return;
+    const dataUrl = await compressImageFile(file);
+    if (dataUrl) {
+      adminFoodModalState.photoDataUrl = dataUrl;
+      const prev = document.getElementById("admin-food-photo-preview");
+      prev.src = dataUrl;
+      prev.classList.remove("hidden");
+      document.getElementById("btn-admin-food-remove-photo").classList.remove("hidden");
+    }
+  });
+  document.getElementById("btn-admin-food-remove-photo")?.addEventListener("click", () => {
+    if (!adminFoodModalState) return;
+    adminFoodModalState.photoDataUrl = "";
+    document.getElementById("admin-food-photo").value = "";
+    document.getElementById("admin-food-photo-preview").classList.add("hidden");
+    document.getElementById("btn-admin-food-remove-photo").classList.add("hidden");
+  });
+  document.getElementById("admin-food-form")?.addEventListener("submit", handleAdminFoodSubmit);
+  document.getElementById("btn-admin-food-cancel")?.addEventListener("click", () => {
+    document.getElementById("admin-food-modal").classList.remove("open");
+    adminFoodModalState = null;
+  });
+  document.getElementById("btn-admin-food-delete")?.addEventListener("click", async () => {
+    if (!adminFoodModalState?.id) return;
+    if (!confirm("Delete this meal entry?")) return;
+    await deleteItem("foodLogs", adminFoodModalState.id);
+    document.getElementById("admin-food-modal").classList.remove("open");
+    adminFoodModalState = null;
+    showToast("Meal deleted.");
+    refreshActiveScreen();
   });
 
   // Family Cloud Sync modal & buttons
@@ -2237,6 +2908,7 @@ async function init() {
   updateOnlineStatus();
 
   await registerServiceWorker();
+  syncAdminUI();
   await renderHome();
   await refreshWeeklyBackupBanner();
 

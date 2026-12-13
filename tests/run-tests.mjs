@@ -538,3 +538,43 @@ test("Locked viewport shell, OLED dark mode, compact sizing, and redesigned Hist
   assert.ok(css.includes("content-visibility: auto;"));
   assert.ok(css.includes("100dvh"));
 });
+
+test("Admin-only dedicated tab, Food meal editing, and any-day Daily Timeline editor exist", () => {
+  const base = path.resolve("SugarLog");
+  const html = fs.readFileSync(path.join(base, "index.html"), "utf8");
+  const css = fs.readFileSync(path.join(base, "css", "styles.css"), "utf8");
+  const appJs = fs.readFileSync(path.join(base, "js", "app.js"), "utf8");
+
+  // Hidden Admin nav tab by default + Admin screen + modals + Food/History hooks
+  assert.ok(html.includes('id="nav-admin-tab" class="nav-btn hidden" data-screen="admin"'));
+  assert.ok(html.includes('id="screen-admin"'));
+  assert.ok(html.includes('id="admin-edit-date"'));
+  assert.ok(html.includes('id="btn-admin-yesterday"'));
+  assert.ok(html.includes('id="btn-admin-today"'));
+  assert.ok(html.includes('id="btn-admin-cat-all"'));
+  assert.ok(html.includes('id="btn-admin-cat-sugar"'));
+  assert.ok(html.includes('id="btn-admin-cat-meals"'));
+  assert.ok(html.includes('id="btn-admin-cat-meds"'));
+  assert.ok(html.includes('id="admin-sugar-modal"'));
+  assert.ok(html.includes('id="admin-food-modal"'));
+  assert.ok(html.includes('id="food-admin-date-group"'));
+  assert.ok(html.includes('id="btn-hist-admin-any-day"'));
+
+  // app.js enforces Admin lock & provides editing across Admin tab, Food Log, and History Timeline
+  assert.ok(appJs.includes('if (screenName === "admin" && !isAdminUnlocked())'));
+  assert.ok(appJs.includes("normalizeFoodLog,"));
+  assert.ok(appJs.includes('else if (currentScreen === "admin") renderAdminScreen();'));
+  assert.ok(appJs.includes("function syncAdminUI()"));
+  assert.ok(appJs.includes("async function renderAdminScreen()"));
+  assert.ok(appJs.includes("function openAdminSugarModal("));
+  assert.ok(appJs.includes("function openAdminFoodModal("));
+  assert.ok(appJs.includes("btn-edit-meal"));
+  assert.ok(appJs.includes("hist-edit-sugar"));
+  assert.ok(appJs.includes("hist-edit-food"));
+  assert.ok(appJs.includes("btn-admin-open-day"));
+
+  // Styles for 6-tab compact nav and Admin rows
+  assert.ok(css.includes(".bottom-nav.admin-nav-active .nav-btn"));
+  assert.ok(css.includes(".admin-row"));
+  assert.ok(css.includes(".hist-timeline-section"));
+});

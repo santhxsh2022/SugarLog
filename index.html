@@ -159,6 +159,10 @@
         <section id="screen-food" class="screen" aria-label="Food Log">
           <h2 id="food-screen-title">Food Log</h2>
           <form id="food-form" class="card">
+            <div id="food-admin-date-group" class="form-group hidden">
+              <label for="food-date">Date (Admin)</label>
+              <input id="food-date" type="date" />
+            </div>
             <div class="form-group">
               <label for="food-meal-type" id="lbl-meal-type">Meal Type</label>
               <select id="food-meal-type">
@@ -299,7 +303,10 @@
             </div>
           </div>
           <div id="history-chart" class="chart-wrap"></div>
-          <h3 id="history-by-day-heading">Daily Timeline</h3>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin:14px 0 8px;">
+            <h3 id="history-by-day-heading" style="margin:0;">Daily Timeline</h3>
+            <button id="btn-hist-admin-any-day" class="btn btn-primary btn-sm hidden" type="button">Edit Any Day</button>
+          </div>
           <div id="history-days-list"></div>
         </section>
 
@@ -356,9 +363,12 @@
             <p style="margin:0 0 10px;"><strong>Admin Locked:</strong> Only the Admin can edit shared settings, sugar ranges, and medicines.</p>
             <button id="btn-settings-unlock-pin" class="btn btn-primary btn-sm" type="button">Unlock with Admin PIN</button>
           </div>
-          <div id="settings-admin-unlocked" class="alert alert-green hidden" style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
-            <span><strong>Admin Unlocked</strong> (you can edit medicines &amp; settings)</span>
-            <button id="btn-settings-lock-pin" class="btn btn-secondary btn-sm" type="button">Lock</button>
+          <div id="settings-admin-unlocked" class="alert alert-green hidden" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+            <span><strong>Admin Unlocked</strong> (all edits enabled)</span>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button id="btn-settings-open-admin" class="btn btn-primary btn-sm" type="button">Open Admin Tab</button>
+              <button id="btn-settings-lock-pin" class="btn btn-secondary btn-sm" type="button">Lock</button>
+            </div>
           </div>
 
           <form id="settings-form">
@@ -503,6 +513,66 @@
             This app only records information. Follow your doctor's instructions for all medicines and doses.
           </div>
         </section>
+
+        <!-- SCREEN 8: ADMIN DAY EDITOR (Visible only after Admin PIN unlock) -->
+        <section id="screen-admin" class="screen" aria-label="Admin Day Editor">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+            <h2 style="margin:0;">Admin Day Editor</h2>
+            <button id="btn-admin-lock" class="btn btn-secondary btn-sm" type="button">Lock Admin</button>
+          </div>
+
+          <div id="admin-screen-locked" class="alert alert-info hidden">
+            <p style="margin:0 0 10px;"><strong>Admin PIN Required:</strong> Unlock to edit any day's sugar readings, meals, or medicine timeline.</p>
+            <button id="btn-admin-unlock-pin" class="btn btn-primary btn-sm" type="button">Unlock with Admin PIN</button>
+          </div>
+
+          <div id="admin-editor-body">
+            <div class="card">
+              <label for="admin-edit-date">Which Day to Edit?</label>
+              <div class="admin-date-stepper">
+                <button id="btn-admin-prev-day" class="btn btn-secondary btn-sm" type="button" aria-label="Previous Day">◀</button>
+                <input id="admin-edit-date" type="date" />
+                <button id="btn-admin-next-day" class="btn btn-secondary btn-sm" type="button" aria-label="Next Day">▶</button>
+              </div>
+              <div class="admin-quick-chips">
+                <button id="btn-admin-yesterday" class="admin-chip" type="button">Yesterday</button>
+                <button id="btn-admin-today" class="admin-chip" type="button">Today</button>
+                <span id="admin-date-readable" class="status-strip" style="margin:0 0 0 auto;"></span>
+              </div>
+
+              <label style="margin-top:8px;">What to Edit?</label>
+              <div class="seg-group" style="margin-bottom:0;">
+                <button id="btn-admin-cat-all" class="seg-btn active" type="button">All</button>
+                <button id="btn-admin-cat-sugar" class="seg-btn" type="button">Sugar</button>
+                <button id="btn-admin-cat-meals" class="seg-btn" type="button">Meals</button>
+                <button id="btn-admin-cat-meds" class="seg-btn" type="button">Meds</button>
+              </div>
+            </div>
+
+            <div id="admin-sugar-section" class="card">
+              <div class="admin-sec-head">
+                <h3 style="margin:0;">🩸 Sugar Readings</h3>
+                <button id="btn-admin-add-sugar" class="btn btn-primary btn-sm" type="button">+ Add Sugar</button>
+              </div>
+              <div id="admin-sugar-list"></div>
+            </div>
+
+            <div id="admin-food-section" class="card">
+              <div class="admin-sec-head">
+                <h3 style="margin:0;">🍽️ Food / Meals Log</h3>
+                <button id="btn-admin-add-food" class="btn btn-primary btn-sm" type="button">+ Add Meal</button>
+              </div>
+              <div id="admin-food-list"></div>
+            </div>
+
+            <div id="admin-meds-section" class="card">
+              <div class="admin-sec-head">
+                <h3 style="margin:0;">💊 Medicine Doses</h3>
+              </div>
+              <div id="admin-meds-list"></div>
+            </div>
+          </div>
+        </section>
       </main>
     </div>
 
@@ -528,6 +598,10 @@
         <button class="nav-btn" data-screen="settings" type="button">
           <span class="nav-icon" aria-hidden="true">⚙️</span>
           <span data-i18n="navSettings">Settings</span>
+        </button>
+        <button id="nav-admin-tab" class="nav-btn hidden" data-screen="admin" type="button">
+          <span class="nav-icon" aria-hidden="true">🛠️</span>
+          <span>Admin</span>
         </button>
       </nav>
       <button id="btn-fab-add-sugar" class="fab-add-sugar" type="button" aria-label="Quick Add Sugar Reading" title="Add Sugar Reading">+</button>
@@ -617,6 +691,100 @@
         <div class="btn-row">
           <button id="btn-pin-submit" class="btn btn-primary" type="submit">Unlock</button>
           <button id="btn-pin-cancel" class="btn btn-secondary" type="button">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ADMIN SUGAR EDIT MODAL (Any Date) -->
+  <div id="admin-sugar-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="admin-sugar-modal-title">
+    <div class="modal-card">
+      <h2 id="admin-sugar-modal-title" style="margin-top:0;">Edit Sugar Reading</h2>
+      <div id="admin-sugar-modal-status" class="alert hidden"></div>
+      <form id="admin-sugar-form">
+        <div class="two-col">
+          <div class="form-group">
+            <label for="admin-sugar-date">Date</label>
+            <input id="admin-sugar-date" type="date" required />
+          </div>
+          <div class="form-group">
+            <label for="admin-sugar-time">Time</label>
+            <input id="admin-sugar-time" type="time" required />
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="admin-sugar-slot">Time Slot</label>
+          <select id="admin-sugar-slot">
+            <option value="fasting">Fasting</option>
+            <option value="afterBreakfast">After Breakfast</option>
+            <option value="afterLunchDinner">After Lunch / Dinner</option>
+            <option value="bedtime">Bedtime</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="admin-sugar-value">Sugar Reading (mg/dL)</label>
+          <input id="admin-sugar-value" class="sugar-big-input" type="number" inputmode="numeric" min="10" max="999" required placeholder="e.g. 120" />
+        </div>
+        <div class="form-group">
+          <label for="admin-sugar-note">Optional Note</label>
+          <input id="admin-sugar-note" type="text" placeholder="e.g., missed last night, entered later" />
+        </div>
+        <div class="btn-row">
+          <button id="btn-admin-sugar-save" class="btn btn-primary" type="submit">Save Reading</button>
+          <button id="btn-admin-sugar-delete" class="btn btn-danger hidden" type="button">Delete</button>
+          <button id="btn-admin-sugar-cancel" class="btn btn-secondary" type="button">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ADMIN FOOD EDIT MODAL (Any Date) -->
+  <div id="admin-food-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="admin-food-modal-title">
+    <div class="modal-card">
+      <h2 id="admin-food-modal-title" style="margin-top:0;">Edit Meal</h2>
+      <form id="admin-food-form">
+        <div class="two-col">
+          <div class="form-group">
+            <label for="admin-food-date">Date</label>
+            <input id="admin-food-date" type="date" required />
+          </div>
+          <div class="form-group">
+            <label for="admin-food-time">Time</label>
+            <input id="admin-food-time" type="time" required />
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="form-group">
+            <label for="admin-food-meal-type">Meal Type</label>
+            <select id="admin-food-meal-type">
+              <option value="Breakfast">Breakfast</option>
+              <option value="Lunch">Lunch</option>
+              <option value="Dinner">Dinner</option>
+              <option value="Snack">Snack</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="admin-food-status">Status</label>
+            <select id="admin-food-status">
+              <option value="eaten">Eaten</option>
+              <option value="skipped">Skipped</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="admin-food-desc">What did you eat?</label>
+          <input id="admin-food-desc" type="text" required placeholder="e.g., 2 rotis, dal, vegetables" />
+        </div>
+        <div class="form-group">
+          <label for="admin-food-photo">Photo (Optional)</label>
+          <input id="admin-food-photo" type="file" accept="image/*" capture="environment" />
+          <img id="admin-food-photo-preview" class="food-thumb hidden" alt="Meal photo preview" />
+          <button id="btn-admin-food-remove-photo" class="btn btn-secondary btn-sm hidden" type="button" style="margin-top:6px;">Remove Photo</button>
+        </div>
+        <div class="btn-row">
+          <button id="btn-admin-food-save" class="btn btn-primary" type="submit">Save Meal</button>
+          <button id="btn-admin-food-delete" class="btn btn-danger hidden" type="button">Delete</button>
+          <button id="btn-admin-food-cancel" class="btn btn-secondary" type="button">Cancel</button>
         </div>
       </form>
     </div>

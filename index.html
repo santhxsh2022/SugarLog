@@ -30,9 +30,12 @@
         <span aria-hidden="true">↻</span>
       </button>
 
-      <div id="due-now-banner" class="top-banner due-banner hidden" role="status">
-        <span id="due-now-text">Due now</span>
-        <button id="btn-due-banner-go" class="btn btn-primary btn-sm" type="button">View</button>
+      <div id="due-now-pill" class="due-pill-wrap hidden" role="status">
+        <button id="btn-due-pill-toggle" class="due-pill-toggle" type="button" aria-expanded="false">
+          <span id="due-now-text">🔔 Due now</span>
+          <span id="due-now-chev" aria-hidden="true">▾</span>
+        </button>
+        <div id="due-pill-list" class="due-pill-list hidden"></div>
       </div>
 
       <div id="backup-weekly-banner" class="top-banner due-banner hidden" role="status">
@@ -47,13 +50,28 @@
             <div style="flex:1; min-width:0;">
               <div id="home-greeting" class="greeting-text">Good morning</div>
               <div id="home-progress-sub" class="muted">0/4 readings · 0/0 medicines</div>
+              <div id="home-next-dose-strip" class="status-strip">Next: --</div>
             </div>
             <div class="progress-ring-wrap" aria-label="Daily progress">
-              <svg viewBox="0 0 100 100" width="88" height="88">
-                <circle class="progress-ring-bg" cx="50" cy="50" r="40"></circle>
-                <circle id="progress-ring-fg" class="progress-ring-fg" cx="50" cy="50" r="40" stroke-dasharray="251.33" stroke-dashoffset="251.33"></circle>
+              <svg viewBox="0 0 80 80" width="70" height="70">
+                <circle class="progress-ring-bg" cx="40" cy="40" r="30"></circle>
+                <circle id="progress-ring-fg" class="progress-ring-fg" cx="40" cy="40" r="30" stroke-dasharray="188.50" stroke-dashoffset="188.50"></circle>
               </svg>
               <div id="progress-ring-pct" class="progress-ring-label">0%</div>
+            </div>
+          </div>
+
+          <button id="milestone-banner" class="milestone-pill hidden" type="button">
+            <span id="milestone-banner-text">🎉 7-Day Report Ready — Tap to View</span>
+            <span aria-hidden="true">→</span>
+          </button>
+
+          <div id="daily-report-reminder" class="daily-report-pill hidden" role="region" aria-label="Daily Report Reminder">
+            <div style="font-size:14px; font-weight:700; margin-bottom:8px;">Daily Hospital Report: Have you sent today's report?</div>
+            <div class="btn-row">
+              <button id="btn-dr-yes-sent" class="btn btn-success btn-sm" type="button">Yes, Already Sent</button>
+              <button id="btn-dr-send-now" class="btn btn-primary btn-sm" type="button">Send Report Now</button>
+              <button id="btn-dr-snooze" class="btn btn-secondary btn-sm" type="button">Remind in 30 min</button>
             </div>
           </div>
 
@@ -62,7 +80,7 @@
               <div class="bento-label">Latest Blood Sugar</div>
               <div style="display:flex; align-items:baseline; gap:8px;">
                 <span id="sugar-hero-val" class="sugar-hero-val">--</span>
-                <span class="muted" style="font-size:15px;">mg/dL</span>
+                <span class="muted" style="font-size:13px;">mg/dL</span>
                 <span id="sugar-hero-pill" class="badge hidden"></span>
               </div>
               <div id="sugar-hero-sub" class="bento-sub"></div>
@@ -72,9 +90,9 @@
 
           <div class="bento-grid">
             <div class="bento-tile bento-lavender">
-              <div class="bento-label">Next Dose</div>
-              <div id="bento-next-dose-val" class="bento-value">--</div>
-              <div id="bento-next-dose-sub" class="bento-sub">All done today</div>
+              <div class="bento-label">Journey</div>
+              <div id="bento-day-val" class="bento-value">Day 1</div>
+              <div id="bento-day-sub" class="bento-sub">Since 12 Dec 2026</div>
             </div>
             <div class="bento-tile bento-mint">
               <div class="bento-label">Today in Range</div>
@@ -199,6 +217,14 @@
               <input id="med-dose" type="text" required placeholder="e.g., 1 tablet or 10 units" />
             </div>
             <div class="form-group">
+              <label for="med-timing-phase">Timing</label>
+              <select id="med-timing-phase">
+                <option value="with_meal">With / Before Meal / Insulin</option>
+                <option value="before_food">Before Food (before insulin)</option>
+                <option value="bedtime">Bedtime</option>
+              </select>
+            </div>
+            <div class="form-group">
               <label>When to Take (Select Meals)</label>
               <div class="meal-check-grid">
                 <label class="meal-check-item">
@@ -248,25 +274,43 @@
 
         <!-- SCREEN 5: HISTORY -->
         <section id="screen-history" class="screen" aria-label="History">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
             <h2 id="history-screen-title" style="margin:0;">History</h2>
             <button id="btn-history-open-report" class="btn btn-secondary btn-sm" type="button">Reports</button>
           </div>
           <div class="seg-group">
-            <button id="btn-hist-7" class="seg-btn active" type="button">Last 7 Days</button>
-            <button id="btn-hist-30" class="seg-btn" type="button">Last 30 Days</button>
+            <button id="btn-hist-7" class="seg-btn active" type="button">7D</button>
+            <button id="btn-hist-15" class="seg-btn" type="button">15D</button>
+            <button id="btn-hist-30" class="seg-btn" type="button">30D</button>
+            <button id="btn-hist-all" class="seg-btn" type="button">All</button>
+          </div>
+          <div id="history-kpi-strip" class="kpi-strip">
+            <div class="kpi-tile bento-sky">
+              <div class="kpi-label">Avg Glucose</div>
+              <div id="kpi-avg-val" class="kpi-value">--</div>
+            </div>
+            <div class="kpi-tile bento-mint">
+              <div class="kpi-label">In-Range</div>
+              <div id="kpi-tir-val" class="kpi-value">--</div>
+            </div>
+            <div class="kpi-tile bento-lavender">
+              <div class="kpi-label">Min–Max</div>
+              <div id="kpi-minmax-val" class="kpi-value">--</div>
+            </div>
           </div>
           <div id="history-chart" class="chart-wrap"></div>
-          <h3 id="history-by-day-heading">View Entries by Day</h3>
+          <h3 id="history-by-day-heading">Daily Timeline</h3>
           <div id="history-days-list"></div>
         </section>
 
-        <!-- SCREEN 6: REPORT (DAILY & WEEKLY) -->
+        <!-- SCREEN 6: REPORT (DAILY / 7D / 15D / 1M) -->
         <section id="screen-report" class="screen" aria-label="Reports">
           <h2 id="report-screen-title">Reports</h2>
           <div class="seg-group">
-            <button id="btn-rep-daily" class="seg-btn active" type="button">Daily Report</button>
-            <button id="btn-rep-weekly" class="seg-btn" type="button">Weekly Summary</button>
+            <button id="btn-rep-daily" class="seg-btn active" type="button">Daily</button>
+            <button id="btn-rep-7d" class="seg-btn" type="button">7 Days</button>
+            <button id="btn-rep-15d" class="seg-btn" type="button">15 Days</button>
+            <button id="btn-rep-30d" class="seg-btn" type="button">1 Month</button>
           </div>
           <div class="card">
             <div id="report-gauge" class="gauge-wrap"></div>
@@ -274,8 +318,10 @@
               <label for="report-date" id="lbl-report-date">Report Date</label>
               <input id="report-date" type="date" />
             </div>
+            <div id="report-selected-date-label" class="status-strip" style="margin-bottom:8px;"></div>
+            <div id="report-empty-warn" class="alert alert-yellow hidden" style="margin-bottom:10px;"></div>
             <div id="report-preview" class="report-preview"></div>
-            <div class="btn-row" style="margin-bottom:10px;">
+            <div class="btn-row" style="margin-bottom:8px;">
               <a id="btn-share-wa" class="btn btn-success" target="_blank" rel="noopener">Share on WhatsApp</a>
               <a id="btn-share-email" class="btn btn-primary">Send by Email</a>
             </div>
@@ -332,6 +378,10 @@
               <div class="form-group">
                 <label for="set-language" id="lbl-set-lang">Language</label>
                 <select id="set-language"></select>
+              </div>
+              <div class="form-group">
+                <label for="set-tracking-start">Tracking Start Date (Day 1)</label>
+                <input id="set-tracking-start" type="date" />
               </div>
               <div class="form-group" style="display:flex; align-items:center; gap:12px;">
                 <input id="set-caregiver" type="checkbox" style="width:28px; height:28px;" />

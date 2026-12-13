@@ -1,18 +1,33 @@
 /**
- * Daily & Weekly Report Templates (WhatsApp syntax only: *bold*, _italic_, - bullets).
+ * Daily & Period Report Templates (WhatsApp syntax only: *bold*, _italic_, - bullets).
  * Edit this single file to customize the report format.
  */
+import { evaluateSugarStatus } from "./db.js";
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export function formatReadableDate(dateKey) {
   const [y, m, d] = dateKey.split("-").map(Number);
   const dt = new Date(y, m - 1, d);
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  return `${d} ${months[dt.getMonth()]} ${y}`;
+  return `${d} ${MONTHS[dt.getMonth()]} ${y}`;
+}
+
+export function formatShortDate(dateKey) {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return `${d} ${MONTHS[dt.getMonth()]}`;
+}
+
+export function formatHistoryDayLabel(dateKey) {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return `${WEEKDAYS[dt.getDay()]}, ${d} ${MONTHS[dt.getMonth()]}`;
 }
 
 export function formatTime12h(hhmm) {
-  if (!hhmm || !/^\d{2}:\d{2}$/.test(hhmm)) return hhmm || "";
-  const [hh, mm] = hhmm.split(":").map(Number);
+  if (!hhmm || !/^\d{1,2}:\d{2}$/.test(String(hhmm).trim())) return hhmm || "";
+  const [hh, mm] = String(hhmm).trim().split(":").map(Number);
   const suffix = hh >= 12 ? "PM" : "AM";
   const h12 = hh % 12 === 0 ? 12 : hh % 12;
   return `${h12}:${String(mm).padStart(2, "0")} ${suffix}`;
@@ -22,10 +37,7 @@ export function buildDailyReportText({
   dateKey,
   patientName,
   sugarBySlot,
-  meals,
-  takenMeds,
-  missedMeds,
-  notes
+  meals
 }) {
   const dateStr = formatReadableDate(dateKey);
   const nameStr = patientName && patientName.trim() ? patientName.trim() : "Not set";
@@ -35,17 +47,13 @@ export function buildDailyReportText({
   const alVal = sugarBySlot.afterLunchDinner ? sugarBySlot.afterLunchDinner.value : "--";
   const btVal = sugarBySlot.bedtime ? sugarBySlot.bedtime.value : "--";
 
-  const mealLines = meals.length
+  const mealLines = (meals || []).length
     ? meals.map((m) => {
         const tStr = m.time ? ` ${formatTime12h(m.time)}` : "";
         const desc = m.status === "skipped" ? "Skipped" : m.description || "Logged";
         return `- ${m.mealType}${tStr}: ${desc}`;
       })
     : ["- None logged"];
-
-  const takenStr = takenMeds.length ? takenMeds.join(", ") : "None";
-  const missedStr = missedMeds.length ? missedMeds.join(", ") : "None";
-  const notesStr = notes.length ? notes.join("; ") : "None";
 
   return [
     "*Daily Sugar Report*",
@@ -58,58 +66,92 @@ export function buildDailyReportText({
     `- Bedtime: ${btVal}`,
     "",
     "*Meals*",
-    ...mealLines,
-    "",
-    "*Medicines*",
-    `- Taken: ${takenStr}`,
-    `- Missed: ${missedStr}`,
-    "",
-    `*Notes:* ${notesStr}`
+    ...mealLines
   ].join("\n");
 }
 
-export function buildWeeklyReportText({
+function avgOrDash(arr) {
+  if (!arr.length) return "--";
+  return String(Math.round(arr.reduce((a, b) => a + b, 0) / arr.length));
+}
+
+export function buildPeriodReportText({
+  daysCount = 7,
   startDateKey,
   endDateKey,
   patientName,
-  sugarReadings,
-  takenCount,
-  missedCount
+  sugarReadings = [],
+  ranges = null
 }) {
   const nameStr = patientName && patientName.trim() ? patientName.trim() : "Not set";
   const rangeStr = `${formatReadableDate(startDateKey)} - ${formatReadableDate(endDateKey)}`;
+  const title =
+    daysCount >= 30
+      ? "*1-Month Sugar Report*"
+      : daysCount === 15
+      ? "*15-Day Sugar Report*"
+      : "*7-Day Sugar Report*";
 
   const vals = sugarReadings.map((r) => Number(r.value)).filter((n) => !Number.isNaN(n));
-  const avg = vals.length ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : "--";
+  const avg = avgOrDash(vals);
   const min = vals.length ? Math.min(...vals) : "--";
   const max = vals.length ? Math.max(...vals) : "--";
 
-  // Group readings by day
-  const byDay = new Map();
-  for (const r of sugarReadings) {
-    if (!byDay.has(r.dateKey)) byDay.set(r.dateKey, []);
-    byDay.get(r.dateKey).push(`${r.slot}: ${r.value}`);
+  const hasAnyRange =
+    ranges &&
+    (ranges.redLow !== null || ranges.greenMin !== null || ranges.greenMax !== null || ranges.redHigh !== null);
+  let inRangeStr = "--";
+  if (vals.length && hasAnyRange) {
+    const inCnt = vals.filter((v) => evaluateSugarStatus(v, ranges) === "green").length;
+    inRangeStr = `${Math.round((inCnt / vals.length) * 100)}%`;
   }
+
+  // Slot averages
+  const slotBuckets = { fasting: [], afterBreakfast: [], afterLunchDinner: [], bedtime: [] };
+  const byDay = new Map();
+
+  for (const r of sugarReadings) {
+    const v = Number(r.value);
+    if (Number.isNaN(v)) continue;
+    if (slotBuckets[r.slot]) slotBuckets[r.slot].push(v);
+    if (!byDay.has(r.dateKey)) byDay.set(r.dateKey, {});
+    byDay.get(r.dateKey)[r.slot] = v;
+  }
+
   const dayLines = [...byDay.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([dk, items]) => `- ${formatReadableDate(dk)}: ${items.join(", ")}`);
+    .map(([dk, s]) => {
+      const f = s.fasting ?? "--";
+      const ab = s.afterBreakfast ?? "--";
+      const al = s.afterLunchDinner ?? "--";
+      const bt = s.bedtime ?? "--";
+      return `- ${formatShortDate(dk)}: F ${f} | AB ${ab} | AL ${al} | BT ${bt}`;
+    });
 
   return [
-    "*Weekly Sugar Summary*",
+    title,
     `_Patient: ${nameStr} | ${rangeStr}_`,
     "",
     "*Overview*",
     `- Total readings: ${vals.length}`,
-    `- Average: ${avg} mg/dL`,
+    `- Average: ${avg} mg/dL | In-Range: ${inRangeStr}`,
     `- Lowest: ${min} mg/dL | Highest: ${max} mg/dL`,
     "",
-    "*Medicines (7 days)*",
-    `- Taken: ${takenCount}`,
-    `- Missed: ${missedCount}`,
+    "*Slot Breakdown*",
+    `- Fasting: ${avgOrDash(slotBuckets.fasting)} | After Breakfast (2h): ${avgOrDash(slotBuckets.afterBreakfast)}`,
+    `- After Lunch/Dinner: ${avgOrDash(slotBuckets.afterLunchDinner)} | Bedtime: ${avgOrDash(slotBuckets.bedtime)}`,
     "",
-    "*Daily Readings*",
+    "*Day-by-Day Log*",
     ...(dayLines.length ? dayLines : ["- No readings logged"])
   ].join("\n");
+}
+
+export function buildRangeReportText({ days = 7, ...rest }) {
+  return buildPeriodReportText({ daysCount: days, ...rest });
+}
+
+export function buildWeeklyReportText(params) {
+  return buildPeriodReportText({ daysCount: 7, ...params });
 }
 
 export function buildWhatsAppUrl(reportText, hospitalWhatsApp) {

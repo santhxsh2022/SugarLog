@@ -14,9 +14,12 @@ import {
 } from "../js/db.js";
 import {
   buildDailyReportText,
+  buildPeriodReportText,
+  buildRangeReportText,
   buildWeeklyReportText,
   buildWhatsAppUrl,
-  buildMailtoUrl
+  buildMailtoUrl,
+  formatTime12h
 } from "../js/reportTemplate.js";
 import { generateReportPdfBlob } from "../js/pdf.js";
 import { renderSugarChartSvg, renderSugarGaugeSvg } from "../js/chart.js";
@@ -27,6 +30,13 @@ import {
   evaluateEscalationReminder,
   recordEscalationFired,
   addMinutesToHHMM,
+  subtractMinutesFromHHMM,
+  getDayCountSinceStart,
+  getActiveMilestone,
+  dismissMilestone,
+  shouldShowDailyReportReminder,
+  dismissDailyReportReminder,
+  snoozeDailyReportReminder,
   getEffectiveSugarReminderTimes
 } from "../js/reminders.js";
 import { createSwUpdateController } from "../js/swUpdate.js";
@@ -34,8 +44,10 @@ import { verifyAdminPin, hashPin, isAdminUnlocked, setAdminUnlocked } from "../j
 import { extractSharedSettings } from "../js/cloudSync.js";
 import {
   EXAMPLE_MEDICINES_JSON,
+  TIMING_PHASES,
   inferMealFromTime,
   normalizeMedicine,
+  getActiveMealPeriod,
   groupDosesByMeal,
   parseMedicinesJson
 } from "../js/medicines.js";
@@ -81,6 +93,7 @@ test("v1 -> v2 migration preserves all existing user data", () => {
   assert.deepEqual(migrated.ranges, v1Settings.ranges);
   assert.deepEqual(migrated.sugarReminderTimes, v1Settings.sugarReminderTimes);
   assert.equal(migrated.postMealGapMinutes, 120);
+  assert.equal(migrated.trackingStartDate, "2026-12-12");
   assert.deepEqual(migrated.mealTimes, { Breakfast: "08:30", Lunch: "13:00", Dinner: "20:00" });
 
   const v1Food = { id: "f1", dateKey: "2026-12-11", mealType: "Breakfast", time: "08:30", description: "Idli" };
@@ -109,7 +122,7 @@ test("Sugar range coloring (green, yellow, red)", () => {
   assert.equal(evaluateSugarStatus(260, ranges), "red");
 });
 
-test("WhatsApp Daily & Weekly reports use WhatsApp syntax only (no Markdown # headers)", () => {
+test("WhatsApp Daily & Period (7/15/30d) reports exclude Medicines/Notes and use WhatsApp syntax only", () => {
   const daily = buildDailyReportText({
     dateKey: "2026-12-12",
     patientName: "Ramesh",
@@ -119,33 +132,48 @@ test("WhatsApp Daily & Weekly reports use WhatsApp syntax only (no Markdown # he
       afterLunchDinner: { value: 180 },
       bedtime: { value: 140 }
     },
-    meals: [{ mealType: "Breakfast", time: "08:30", description: "idli, sambar", status: "eaten" }],
-    takenMeds: ["Metformin 500mg (08:05)"],
-    missedMeds: ["Insulin 10 units (20:00)"],
-    notes: ["Felt good"]
+    meals: [{ mealType: "Breakfast", time: "08:30", description: "idli, sambar", status: "eaten" }]
   });
 
   assert.ok(!daily.includes("# "), "Must not contain Markdown # headers");
+  assert.ok(!daily.includes("*Medicines*"), "Must exclude Medicines section from shared text");
+  assert.ok(!daily.includes("*Notes:*"), "Must exclude Notes section from shared text");
   assert.match(daily, /^\*Daily Sugar Report\*/);
   assert.match(daily, /^_Patient: Ramesh \| 12 Dec 2026_/m);
   assert.match(daily, /\*Sugar \(mg\/dL\)\*/);
   assert.match(daily, /- Fasting: 110/);
   assert.match(daily, /- After breakfast \(2h\): 160/);
   assert.match(daily, /- Breakfast 8:30 AM: idli, sambar/);
-  assert.match(daily, /\*Medicines\*/);
-  assert.match(daily, /\*Notes:\* Felt good/);
+
+  const period15 = buildRangeReportText({
+    days: 15,
+    startDateKey: "2026-12-12",
+    endDateKey: "2026-12-26",
+    patientName: "Ramesh",
+    sugarReadings: [
+      { dateKey: "2026-12-12", slot: "fasting", value: 110 },
+      { dateKey: "2026-12-12", slot: "afterBreakfast", value: 160 }
+    ],
+    ranges: { redLow: 70, greenMin: 80, greenMax: 140, redHigh: 250 }
+  });
+  assert.ok(!period15.includes("# "));
+  assert.ok(!period15.includes("*Medicines*"), "Period report must omit Medicines");
+  assert.ok(!period15.includes("*Notes:*"), "Period report must omit Notes");
+  assert.match(period15, /^\*15-Day Sugar Report\*/);
+  assert.match(period15, /\*Overview\*/);
+  assert.match(period15, /\*Slot Breakdown\*/);
+  assert.match(period15, /\*Day-by-Day Log\*/);
+  assert.match(period15, /- 12 Dec: F 110 \| AB 160 \| AL -- \| BT --/);
 
   const weekly = buildWeeklyReportText({
     startDateKey: "2026-12-06",
     endDateKey: "2026-12-12",
     patientName: "Ramesh",
-    sugarReadings: [{ dateKey: "2026-12-12", slot: "fasting", value: 110 }],
-    takenCount: 10,
-    missedCount: 1
+    sugarReadings: [{ dateKey: "2026-12-12", slot: "fasting", value: 110 }]
   });
-  assert.ok(!weekly.includes("# "));
-  assert.match(weekly, /^\*Weekly Sugar Summary\*/);
+  assert.match(weekly, /^\*7-Day Sugar Report\*/);
   assert.match(weekly, /- Average: 110 mg\/dL/);
+  assert.equal(formatTime12h("12:45"), "12:45 PM");
 
   assert.ok(buildWhatsAppUrl(daily, "+91 98765-43210").startsWith("https://wa.me/919876543210?text="));
   assert.ok(buildMailtoUrl(daily, "clinic@example.com", "2026-12-12", "Ramesh").startsWith("mailto:clinic@example.com"));
@@ -397,8 +425,8 @@ test("Legacy medicine migration infers Breakfast/Lunch/Dinner/Bedtime accurately
   };
   const norm = normalizeMedicine(v1Med);
   assert.deepEqual(norm.slots, [
-    { meal: "breakfast", time: "08:00" },
-    { meal: "dinner", time: "20:00" }
+    { meal: "breakfast", time: "08:00", timingPhase: "with_meal" },
+    { meal: "dinner", time: "20:00", timingPhase: "with_meal" }
   ]);
   assert.deepEqual(norm.times, ["08:00", "20:00"]);
   assert.equal(norm.dose, "500mg");
@@ -430,10 +458,13 @@ test("Bulk JSON medicines importer supports flexible formats and preserves exact
   });
   assert.equal(errors.length, 0);
   assert.equal(medicines.length, 3);
-  assert.equal(medicines[0].name, "Metformin");
-  assert.equal(medicines[0].dose, "500mg (1 tablet)");
+  assert.equal(medicines[0].name, "Ezoper D");
+  assert.equal(medicines[0].timingPhase, TIMING_PHASES.BEFORE_FOOD);
+  assert.equal(medicines[0].slots[0].time, "08:00");
+  assert.equal(medicines[1].name, "Metformin");
+  assert.equal(medicines[1].dose, "500mg (1 tablet)");
   assert.deepEqual(
-    medicines[0].slots.map((s) => s.meal),
+    medicines[1].slots.map((s) => s.meal),
     ["breakfast", "dinner"]
   );
   assert.equal(medicines[2].type, "insulin");
@@ -443,16 +474,67 @@ test("Bulk JSON medicines importer supports flexible formats and preserves exact
   assert.throws(() => parseMedicinesJson('[{"name":"X"}]'), /missing "dose"/);
 });
 
-test("Locked viewport shell, fullscreen toggle, and JSON import elements exist", () => {
+test("Before Food timing, active meal windows, milestones, and 5 PM ephemeral report reminder", () => {
+  globalThis.localStorage.clear();
+
+  assert.equal(subtractMinutesFromHHMM("08:30", 25), "08:05");
+  const ezoper = normalizeMedicine({ id: "e1", name: "Ezoper D", dose: "1 tab", meal: "breakfast", time: "08:30" });
+  assert.equal(ezoper.timingPhase, TIMING_PHASES.BEFORE_FOOD);
+
+  // Active meal period boundaries
+  assert.equal(getActiveMealPeriod(new Date(2026, 11, 13, 9, 0)), "breakfast");
+  assert.equal(getActiveMealPeriod(new Date(2026, 11, 13, 12, 30)), "lunch");
+  assert.equal(getActiveMealPeriod(new Date(2026, 11, 13, 18, 0)), "dinner");
+  assert.equal(getActiveMealPeriod(new Date(2026, 11, 13, 21, 30)), "bedtime");
+
+  // Milestones from 2026-12-12
+  assert.equal(getDayCountSinceStart("2026-12-12", new Date(2026, 11, 12, 10, 0)), 1);
+  assert.equal(getDayCountSinceStart("2026-12-12", new Date(2026, 11, 13, 10, 0)), 2);
+  assert.equal(getDayCountSinceStart("2026-12-12", new Date(2026, 11, 18, 10, 0)), 7);
+  assert.equal(getActiveMilestone(2), null);
+  assert.equal(getActiveMilestone(7)?.key, "7d");
+  dismissMilestone("7d");
+  assert.equal(getActiveMilestone(7), null);
+  assert.equal(getActiveMilestone(15)?.key, "15d");
+
+  // 5 PM ephemeral report reminder
+  assert.equal(shouldShowDailyReportReminder(new Date(2026, 11, 13, 16, 30), "2026-12-13"), false);
+  assert.equal(shouldShowDailyReportReminder(new Date(2026, 11, 13, 17, 15), "2026-12-13"), true);
+  snoozeDailyReportReminder(30, new Date(2026, 11, 13, 17, 15).getTime());
+  assert.equal(shouldShowDailyReportReminder(new Date(2026, 11, 13, 17, 25), "2026-12-13"), false);
+  dismissDailyReportReminder("2026-12-13");
+  assert.equal(shouldShowDailyReportReminder(new Date(2026, 11, 13, 19, 0), "2026-12-13"), false);
+});
+
+test("Locked viewport shell, OLED dark mode, compact sizing, and redesigned History/Reports exist", () => {
   const base = path.resolve("SugarLog");
   const html = fs.readFileSync(path.join(base, "index.html"), "utf8");
   const css = fs.readFileSync(path.join(base, "css", "styles.css"), "utf8");
+  const appJs = fs.readFileSync(path.join(base, "js", "app.js"), "utf8");
 
   assert.ok(html.includes('class="app-shell"'));
   assert.ok(html.includes('class="app-viewport"'));
   assert.ok(html.includes('id="btn-fullscreen"'));
-  assert.ok(html.includes('id="med-json-card"'));
-  assert.ok(html.includes('id="meal-meds-modal"'));
+  assert.ok(html.includes('id="due-now-pill"'));
+  assert.ok(html.includes('id="med-timing-phase"'));
+  assert.ok(html.includes('id="history-kpi-strip"'));
+  assert.ok(html.includes('id="btn-rep-15d"'));
+  assert.ok(html.includes('id="btn-rep-30d"'));
+  assert.ok(html.includes('id="report-selected-date-label"'));
+  assert.ok(html.includes('id="report-empty-warn"'));
+  assert.ok(html.includes("Daily Hospital Report: Have you sent today's report?"));
+  assert.ok(html.includes("Yes, Already Sent"));
+  assert.ok(html.includes("Send Report Now"));
+  assert.ok(html.includes("Remind in 30 min"));
+
+  assert.ok(appJs.includes("Before Food (Take First)"));
+  assert.ok(appJs.includes("Before-food tablet due before eating & before insulin — Taken?"));
+  assert.ok(appJs.includes("rawSugarLogs.filter((s) => s.dateKey === dateKey)"));
+  assert.ok(appJs.includes("rawFoodLogs.filter((f) => f.dateKey === dateKey)"));
+
+  assert.ok(css.includes("#05070b"));
+  assert.ok(css.includes("#111622"));
+  assert.ok(css.includes("font-size: 16px;"));
+  assert.ok(css.includes("content-visibility: auto;"));
   assert.ok(css.includes("100dvh"));
-  assert.ok(css.includes(".app-viewport"));
 });

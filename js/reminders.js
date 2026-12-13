@@ -6,6 +6,8 @@
 const SNOOZE_STORAGE_KEY = "sugar_log_snoozes_v1";
 const FIRED_STORAGE_KEY = "sugar_log_fired_v1";
 const ESCALATION_STORAGE_KEY = "sugar_log_escalation_v2";
+const MILESTONE_DISMISSED_KEY = "sugar_log_milestones_dismissed_v1";
+const DAILY_REPORT_REM_KEY = "sugar_log_daily_report_rem_v1";
 
 export function triggerHaptic(pattern = 18) {
   try {
@@ -170,6 +172,67 @@ export function addMinutesToHHMM(hhmm, minutesToAdd) {
   const nh = String(Math.floor(total / 60)).padStart(2, "0");
   const nm = String(total % 60).padStart(2, "0");
   return `${nh}:${nm}`;
+}
+
+export function subtractMinutesFromHHMM(hhmm, minutesToSubtract = 25) {
+  return addMinutesToHHMM(hhmm, -Math.abs(Number(minutesToSubtract || 0)));
+}
+
+/**
+ * Computes elapsed day count since trackingStartDate (Day 1 = start date itself).
+ */
+export function getDayCountSinceStart(trackingStartDate = "2026-12-12", nowDate = new Date()) {
+  const match = String(trackingStartDate || "2026-12-12").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return 1;
+  const startMidnight = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const todayMidnight = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+  const diffDays = Math.floor((todayMidnight.getTime() - startMidnight.getTime()) / (24 * 60 * 60 * 1000));
+  return Math.max(1, diffDays + 1);
+}
+
+const MILESTONES = [
+  { days: 30, key: "30d", mode: "30d", label: "🎉 1-Month Report Ready — Tap to View" },
+  { days: 15, key: "15d", mode: "15d", label: "🎉 15-Day Report Ready — Tap to View" },
+  { days: 7, key: "7d", mode: "7d", label: "🎉 7-Day Report Ready — Tap to View" }
+];
+
+export function getActiveMilestone(dayCount) {
+  const dismissed = loadMap(MILESTONE_DISMISSED_KEY);
+  for (const m of MILESTONES) {
+    if (dayCount >= m.days && !dismissed[m.key]) {
+      return m;
+    }
+  }
+  return null;
+}
+
+export function dismissMilestone(milestoneKey) {
+  const dismissed = loadMap(MILESTONE_DISMISSED_KEY);
+  dismissed[milestoneKey] = true;
+  saveMap(MILESTONE_DISMISSED_KEY, dismissed);
+}
+
+/**
+ * Ephemeral 5:00 PM Daily Report reminder (stored in localStorage only, never in DB).
+ */
+export function shouldShowDailyReportReminder(nowDate = new Date(), todayKey = "") {
+  if (nowDate.getHours() < 17) return false;
+  const state = loadMap(DAILY_REPORT_REM_KEY);
+  if (state.dismissedDate === todayKey) return false;
+  if (state.snoozeUntil && nowDate.getTime() < state.snoozeUntil) return false;
+  return true;
+}
+
+export function dismissDailyReportReminder(todayKey) {
+  saveMap(DAILY_REPORT_REM_KEY, { dismissedDate: todayKey });
+}
+
+export function snoozeDailyReportReminder(minutes = 30, nowTs = Date.now()) {
+  const state = loadMap(DAILY_REPORT_REM_KEY);
+  saveMap(DAILY_REPORT_REM_KEY, {
+    ...state,
+    snoozeUntil: nowTs + minutes * 60 * 1000
+  });
 }
 
 export function getEffectiveSugarReminderTimes(settings, mealPromptsToday = []) {

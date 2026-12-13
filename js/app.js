@@ -28,10 +28,13 @@ import {
 import { AVAILABLE_LANGUAGES, setLanguage, t } from "./i18n.js";
 import {
   buildDailyReportText,
-  buildWeeklyReportText,
+  buildPeriodReportText,
   buildWhatsAppUrl,
   buildMailtoUrl,
-  formatReadableDate
+  formatReadableDate,
+  formatShortDate,
+  formatHistoryDayLabel,
+  formatTime12h
 } from "./reportTemplate.js";
 import { generateReportPdfBlob } from "./pdf.js";
 import { renderSugarChartSvg, renderSugarGaugeSvg } from "./chart.js";
@@ -44,6 +47,13 @@ import {
   evaluateEscalationReminder,
   recordEscalationFired,
   addMinutesToHHMM,
+  subtractMinutesFromHHMM,
+  getDayCountSinceStart,
+  getActiveMilestone,
+  dismissMilestone,
+  shouldShowDailyReportReminder,
+  dismissDailyReportReminder,
+  snoozeDailyReportReminder,
   getEffectiveSugarReminderTimes,
   showBrowserNotification,
   triggerHaptic
@@ -51,6 +61,7 @@ import {
 import { createSwUpdateController } from "./swUpdate.js";
 import {
   MEAL_CATEGORIES,
+  TIMING_PHASES,
   EXAMPLE_MEDICINES_JSON,
   normalizeMedicine,
   groupDosesByMeal,
@@ -71,8 +82,11 @@ const MEAL_CHECK_LIST = ["Breakfast", "Lunch", "Dinner"];
 let appSettings = null;
 let editingSugarId = null;
 let pendingFoodPhotoDataUrl = "";
-let historyDaysRange = 7;
-let reportMode = "daily"; // "daily" | "weekly"
+let historyDaysRange = 7; // 7 | 15 | 30 | "all"
+let reportMode = "daily"; // "daily" | "7d" | "15d" | "30d"
+let duePillExpanded = false;
+let expandedMealKeys = null; // initialized lazily to current meal window
+let expandedHistoryDays = new Set();
 let activeReminder = null; // { id, kind, title, body, dateKey, medicineId, doseIndex, scheduledTime }
 let activeMealPrompt = null; // { mealType, dateKey, remId }
 let activeMealMedsContext = null; // { mealKey, dateKey }
@@ -86,6 +100,12 @@ export function getLocalDateKey(date = new Date()) {
   const m = String(date.getMonth() + 1).padStart(2, "0");
   const d = String(date.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
+}
+
+export function getDaysAgoKey(daysAgo = 0, baseDate = new Date()) {
+  const d = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate());
+  d.setDate(d.getDate() - Number(daysAgo || 0));
+  return getLocalDateKey(d);
 }
 
 function getLocalDateTimeInputValue(date = new Date()) {
@@ -194,7 +214,7 @@ function showScreen(screenName) {
   if (screenName === "settings") renderSettingsScreen();
 }
 
-// ---- Persistent Due-Now Banner ----
+// ---- Compact Expandable Due-Now Pill ----
 async function refreshDueNowBanner() {
   const todayKey = getLocalDateKey();
   const [medicines, medLogs] = await Promise.all([
@@ -203,27 +223,59 @@ async function refreshDueNowBanner() {
   ]);
   const now = new Date();
   const nowMins = now.getHours() * 60 + now.getMinutes();
+  const groups = groupDosesByMeal(medicines, medLogs, now, appSettings?.mealTimes);
 
-  const dueNames = [];
-  for (const med of medicines) {
-    (med.times || []).forEach((timeStr, idx) => {
-      const log = medLogs.find((l) => l.medicineId === med.id && l.doseIndex === idx);
-      if (log) return;
-      const [hh, mm] = (timeStr || "00:00").split(":").map(Number);
+  const dueItems = [];
+  for (const cat of MEAL_CATEGORIES) {
+    for (const item of groups[cat.key]) {
+      if (item.log) continue;
+      const [hh, mm] = (item.timeStr || "00:00").split(":").map(Number);
       const schedMins = hh * 60 + mm;
       if (nowMins >= schedMins - 15 && nowMins <= schedMins + 60) {
-        dueNames.push(`${med.name} (${med.dose})`);
+        dueItems.push({ ...item, catLabel: cat.label });
       }
-    });
+    }
   }
 
-  const banner = document.getElementById("due-now-banner");
-  if (dueNames.length > 0) {
-    document.getElementById("due-now-text").textContent = `Due now: ${dueNames.join(", ")}`;
-    banner.classList.remove("hidden");
-  } else {
-    banner.classList.add("hidden");
+  const wrap = document.getElementById("due-now-pill");
+  const toggleBtn = document.getElementById("btn-due-pill-toggle");
+  const listEl = document.getElementById("due-pill-list");
+  const chevEl = document.getElementById("due-now-chev");
+
+  if (!dueItems.length) {
+    wrap.classList.add("hidden");
+    duePillExpanded = false;
+    return;
   }
+
+  const primaryCat = dueItems[0].catLabel;
+  const labelNoun = dueItems.length === 1 ? "med" : "meds";
+  document.getElementById("due-now-text").textContent =
+    `🔔 ${dueItems.length} ${primaryCat} ${labelNoun} due · Tap to ${duePillExpanded ? "hide" : "expand"}`;
+  chevEl.textContent = duePillExpanded ? "▴" : "▾";
+  toggleBtn.setAttribute("aria-expanded", String(duePillExpanded));
+  listEl.classList.toggle("hidden", !duePillExpanded);
+
+  listEl.innerHTML = "";
+  for (const item of dueItems) {
+    const row = document.createElement("div");
+    row.className = "due-pill-item";
+    const bfBadge = item.timingPhase === TIMING_PHASES.BEFORE_FOOD ? `<span class="badge-before-food">Before Food</span>` : "";
+    row.innerHTML = `
+      <div style="min-width:0; flex:1;">
+        <div><strong>${escapeHtml(item.med.name)}</strong> · ${escapeHtml(item.med.dose)} ${bfBadge}</div>
+        <div class="muted" style="font-size:12px;">${escapeHtml(formatTime12h(item.timeStr))}</div>
+      </div>
+      <button class="btn btn-success btn-sm" type="button" style="min-height:44px; padding:4px 10px;">✓ Taken</button>
+    `;
+    row.querySelector("button").addEventListener("click", async () => {
+      await markMedicineTaken(todayKey, item.med, item.doseIndex, item.timeStr);
+      renderHome();
+    });
+    listEl.appendChild(row);
+  }
+
+  wrap.classList.remove("hidden");
 }
 
 // ---- Weekly Backup Banner ----
@@ -331,15 +383,52 @@ async function renderHome() {
     }
   }
 
-  // Update Progress Ring
+  // Update Progress Ring (r=30 -> circumference 188.50)
   const totalTasks = 4 + totalDoses;
   const doneTasks = readingsDone + takenDoses;
   const pct = totalTasks > 0 ? Math.round((doneTasks / totalTasks) * 100) : 0;
-  const circumference = 251.33;
+  const circumference = 188.5;
   const offset = circumference - (pct / 100) * circumference;
   document.getElementById("progress-ring-fg").style.strokeDashoffset = String(offset);
   document.getElementById("progress-ring-pct").textContent = `${pct}%`;
   document.getElementById("home-progress-sub").textContent = `${readingsDone}/4 readings · ${takenDoses}/${totalDoses} medicines`;
+
+  // Update Next Dose compact top strip (using timeStr formatted in 12h time!)
+  const pendingDoses = [];
+  for (const cat of MEAL_CATEGORIES) {
+    for (const item of mealGroups[cat.key]) {
+      if (!item.log) pendingDoses.push(item);
+    }
+  }
+  pendingDoses.sort((a, b) => a.schedMins - b.schedMins);
+  const nextStrip = document.getElementById("home-next-dose-strip");
+  if (pendingDoses.length > 0) {
+    const nextItem = pendingDoses[0];
+    nextStrip.textContent = `Next: ${formatTime12h(nextItem.timeStr)} · ${nextItem.med?.name || "Medicine"}`;
+  } else {
+    nextStrip.textContent = totalDoses > 0 ? "All doses logged ✓" : "No medicines scheduled";
+  }
+
+  // Update Journey Bento Tile & Milestone Banner
+  const startDate = appSettings.trackingStartDate || "2026-12-12";
+  const dayCount = getDayCountSinceStart(startDate, now);
+  document.getElementById("bento-day-val").textContent = `Day ${dayCount}`;
+  document.getElementById("bento-day-sub").textContent = `Since ${formatReadableDate(startDate)}`;
+
+  const milestone = getActiveMilestone(dayCount);
+  const milestoneBtn = document.getElementById("milestone-banner");
+  if (milestone) {
+    document.getElementById("milestone-banner-text").textContent = milestone.label;
+    milestoneBtn.dataset.mode = milestone.mode;
+    milestoneBtn.dataset.key = milestone.key;
+    milestoneBtn.classList.remove("hidden");
+  } else {
+    milestoneBtn.classList.add("hidden");
+  }
+
+  // Ephemeral 5:00 PM Daily Report Reminder
+  const dailyRemBox = document.getElementById("daily-report-reminder");
+  dailyRemBox.classList.toggle("hidden", !shouldShowDailyReportReminder(now, todayKey));
 
   // Update Latest Blood Sugar Hero + Mini Sparkline
   const heroBox = document.getElementById("home-sugar-hero");
@@ -363,16 +452,16 @@ async function renderHome() {
       pill.className = "badge hidden";
     }
     const slotObj = SUGAR_SLOTS.find((s) => s.key === latestReading.slot);
-    const tStr = latestReading.dateTime ? latestReading.dateTime.slice(11, 16) : "";
+    const tStr = latestReading.dateTime ? formatTime12h(latestReading.dateTime.slice(11, 16)) : "";
     document.getElementById("sugar-hero-sub").textContent = `${slotObj ? t(slotObj.labelKey) : ""} ${tStr ? "· " + tStr : ""}`.trim();
 
     const barsEl = document.getElementById("sugar-hero-bars");
     barsEl.innerHTML = SUGAR_SLOTS.map((s) => {
       const entry = sugarLogs.find((l) => l.slot === s.key);
       const val = entry ? Number(entry.value) : 0;
-      const h = entry ? Math.max(10, Math.min(44, Math.round((val / 300) * 44))) : 8;
+      const h = entry ? Math.max(8, Math.min(38, Math.round((val / 300) * 38))) : 6;
       const st = entry ? evaluateSugarStatus(val, ranges) : "neutral";
-      const color = st === "red" ? "#ef4444" : st === "yellow" ? "#f59e0b" : st === "green" ? "#10b981" : "#94a3b8";
+      const color = st === "red" ? "#ef4444" : st === "yellow" ? "#eab308" : st === "green" ? "#22c55e" : "#94a3b8";
       return `<div class="mini-bar" style="height:${h}px; background:${color}; opacity:${entry ? 1 : 0.35};"></div>`;
     }).join("");
     heroBox.classList.remove("hidden");
@@ -396,29 +485,15 @@ async function renderHome() {
     tirSubEl.textContent = "Add readings";
   }
 
-  // Update Bento Tile: Next Dose
-  const nextDoseValEl = document.getElementById("bento-next-dose-val");
-  const nextDoseSubEl = document.getElementById("bento-next-dose-sub");
-  const pendingDoses = [];
-  for (const cat of MEAL_CATEGORIES) {
-    for (const item of mealGroups[cat.key]) {
-      if (!item.log) pendingDoses.push(item);
-    }
-  }
-  pendingDoses.sort((a, b) => (a.scheduledTime || "23:59").localeCompare(b.scheduledTime || "23:59"));
-  if (pendingDoses.length > 0) {
-    const nextItem = pendingDoses[0];
-    nextDoseValEl.textContent = nextItem.scheduledTime || "--:--";
-    nextDoseSubEl.textContent = nextItem.med?.name || "Medicine";
-  } else {
-    nextDoseValEl.textContent = totalDoses > 0 ? "Done" : "--";
-    nextDoseSubEl.textContent = totalDoses > 0 ? "All doses logged" : "No medicines yet";
-  }
-
   if (!medicines.length) {
     medsListEl.innerHTML = `<div class="card muted">${escapeHtml(t("noMedsYet"))}</div>`;
     refreshDueNowBanner();
     return;
+  }
+
+  // Initialize expandedMealKeys lazily to ONLY the current meal window
+  if (!expandedMealKeys) {
+    expandedMealKeys = new Set([activePeriod]);
   }
 
   for (const cat of MEAL_CATEGORIES) {
@@ -428,33 +503,40 @@ async function renderHome() {
     const unmarked = items.filter((it) => !it.log);
     const allDone = unmarked.length === 0;
     const isNow = cat.key === activePeriod && !allDone;
+    const isExpanded = expandedMealKeys.has(cat.key);
 
     const groupCard = document.createElement("div");
     groupCard.className = `meal-med-group ${isNow ? "meal-now" : ""} ${allDone ? "meal-complete" : ""}`;
 
-    const pillHtml = isNow
-      ? `<span class="badge badge-due">Right now</span>`
-      : allDone
+    const statusBadge = allDone
       ? `<span class="badge badge-taken">All done ✓</span>`
-      : `<span class="muted">${unmarked.length} left</span>`;
+      : isNow
+      ? `<span class="badge badge-due">${unmarked.length} left · Now</span>`
+      : `<span class="muted" style="font-size:13px;">${unmarked.length} left</span>`;
 
     groupCard.innerHTML = `
-      <div class="meal-med-header">
-        <div class="meal-med-title"><span>${cat.icon}</span><span>${escapeHtml(cat.label)} Medicines</span></div>
-        ${pillHtml}
+      <button class="meal-med-toggle" type="button" aria-expanded="${isExpanded}">
+        <div class="meal-med-title"><span>${cat.icon}</span><span>${escapeHtml(cat.label)}</span></div>
+        <div style="display:flex; align-items:center; gap:6px;">
+          ${statusBadge}
+          <span aria-hidden="true">${isExpanded ? "▴" : "▾"}</span>
+        </div>
+      </button>
+      <div class="meal-med-body ${isExpanded ? "" : "hidden"}">
+        ${
+          unmarked.length >= 2
+            ? `<button class="btn btn-success btn-sm btn-block btn-all-meal" type="button">✓ All ${escapeHtml(cat.label)} Taken</button>`
+            : ""
+        }
+        <div class="meal-med-rows" style="display:flex; flex-direction:column; gap:6px;"></div>
       </div>
-      ${
-        !allDone
-          ? `<p class="meal-med-question">Did you take your ${escapeHtml(cat.label)} medicines?</p>`
-          : ""
-      }
-      ${
-        unmarked.length >= 2
-          ? `<button class="btn btn-success btn-block btn-all-meal" type="button" style="margin-bottom:12px;">✓ All ${escapeHtml(cat.label)} Taken</button>`
-          : ""
-      }
-      <div class="meal-med-rows"></div>
     `;
+
+    groupCard.querySelector(".meal-med-toggle").addEventListener("click", () => {
+      if (expandedMealKeys.has(cat.key)) expandedMealKeys.delete(cat.key);
+      else expandedMealKeys.add(cat.key);
+      renderHome();
+    });
 
     const allBtn = groupCard.querySelector(".btn-all-meal");
     if (allBtn) {
@@ -468,23 +550,26 @@ async function renderHome() {
     }
 
     const rowsEl = groupCard.querySelector(".meal-med-rows");
-    for (const item of items) {
+    const renderMedRow = (item) => {
       const row = document.createElement("div");
       const rowCls = item.state === "taken" ? "is-taken" : item.state === "missed" ? "is-missed" : "";
-      row.className = `meal-med-row ${rowCls}`;
+      row.className = `med-compact-row ${rowCls}`;
+      const bfTag =
+        item.timingPhase === TIMING_PHASES.BEFORE_FOOD
+          ? `<span class="badge-before-food">Before Food</span>`
+          : "";
 
       if (item.log) {
         const badge =
           item.state === "taken"
-            ? `<span class="badge badge-taken">✓ Taken at ${escapeHtml(item.log.takenAt)}</span>`
+            ? `<span class="badge badge-taken">✓ ${escapeHtml(formatTime12h(item.log.takenAt))}</span>`
             : `<span class="badge badge-missed">✕ Missed</span>`;
         row.innerHTML = `
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-            <div style="min-width:0; flex:1;">
-              <div class="card-title">${escapeHtml(item.med.name)}</div>
-              <div class="muted">${escapeHtml(item.med.dose)} · ${escapeHtml(item.med.type)}</div>
-              <div style="margin-top:6px;">${badge}</div>
-            </div>
+          <div class="med-compact-info">
+            <div class="med-compact-name"><span>${escapeHtml(item.med.name)}</span>${bfTag}</div>
+            <div class="med-compact-meta">${escapeHtml(item.med.dose)} · ${badge}</div>
+          </div>
+          <div class="med-compact-actions">
             <button class="btn btn-secondary btn-sm btn-undo" type="button">Undo</button>
           </div>
         `;
@@ -494,11 +579,13 @@ async function renderHome() {
         });
       } else {
         row.innerHTML = `
-          <div class="card-title">${escapeHtml(item.med.name)}</div>
-          <div class="muted">${escapeHtml(item.med.dose)} · ${escapeHtml(item.med.type)} · ${escapeHtml(item.timeStr)}</div>
-          <div class="meal-med-actions">
-            <button class="btn btn-success btn-taken" type="button">✓ Taken</button>
-            <button class="btn btn-missed-outline btn-missed" type="button">✕ Missed</button>
+          <div class="med-compact-info">
+            <div class="med-compact-name"><span>${escapeHtml(item.med.name)}</span>${bfTag}</div>
+            <div class="med-compact-meta">${escapeHtml(item.med.dose)} · ${escapeHtml(formatTime12h(item.timeStr))}</div>
+          </div>
+          <div class="med-compact-actions">
+            <button class="btn-compact-pill btn-success btn-taken" type="button" aria-label="Mark ${escapeHtml(item.med.name)} taken">✓</button>
+            <button class="btn-compact-pill btn-missed-outline btn-missed" type="button" aria-label="Mark ${escapeHtml(item.med.name)} missed">✕</button>
           </div>
         `;
         row.querySelector(".btn-taken").addEventListener("click", async () => {
@@ -510,8 +597,30 @@ async function renderHome() {
           renderHome();
         });
       }
+      return row;
+    };
 
-      rowsEl.appendChild(row);
+    const beforeFoodItems = items.filter((it) => it.timingPhase === TIMING_PHASES.BEFORE_FOOD);
+    const regularItems = items.filter((it) => it.timingPhase !== TIMING_PHASES.BEFORE_FOOD);
+
+    if (beforeFoodItems.length > 0) {
+      const bfHeader = document.createElement("div");
+      bfHeader.style.cssText = "font-size:12px; font-weight:800; color:var(--before-food-text); background:var(--before-food-bg); border:1px solid var(--before-food-border); border-radius:8px; padding:4px 8px; margin-top:2px;";
+      bfHeader.textContent = "⏰ Before Food (Take First)";
+      rowsEl.appendChild(bfHeader);
+      for (const item of beforeFoodItems) rowsEl.appendChild(renderMedRow(item));
+    }
+
+    if (beforeFoodItems.length > 0 && regularItems.length > 0) {
+      const mealHeader = document.createElement("div");
+      mealHeader.className = "muted";
+      mealHeader.style.cssText = "font-size:12px; font-weight:700; margin-top:4px;";
+      mealHeader.textContent = "🍽️ With Meal / Insulin";
+      rowsEl.appendChild(mealHeader);
+    }
+
+    for (const item of regularItems) {
+      rowsEl.appendChild(renderMedRow(item));
     }
 
     medsListEl.appendChild(groupCard);
@@ -532,6 +641,7 @@ async function markMedicineTaken(dateKey, med, doseIndex, scheduledTime, showAni
     status: "taken"
   });
   dismissReminderForToday(`med_${med.id}_${doseIndex}_${dateKey}`, dateKey);
+  dismissReminderForToday(`med_bf_${med.id}_${doseIndex}_${dateKey}`, dateKey);
   if (showAnim) showSuccessAnimation(`${med.name} Taken`);
 }
 
@@ -547,6 +657,7 @@ async function markMedicineMissed(dateKey, med, doseIndex, scheduledTime) {
     status: "missed"
   });
   dismissReminderForToday(`med_${med.id}_${doseIndex}_${dateKey}`, dateKey);
+  dismissReminderForToday(`med_bf_${med.id}_${doseIndex}_${dateKey}`, dateKey);
   showToast(`${med.name} marked missed`);
 }
 
@@ -790,18 +901,22 @@ async function renderMedicinesScreen() {
     group.innerHTML = `<h3 style="margin-top:0;">${cat.icon} ${escapeHtml(cat.label)} Medicines</h3>`;
 
     for (const med of inCat) {
-      const slotTimes = med.slots.filter((s) => s.meal === cat.key).map((s) => s.time).join(", ");
+      const slotTimes = med.slots
+        .filter((s) => s.meal === cat.key)
+        .map((s) => formatTime12h(s.time))
+        .join(", ");
+      const bfTag =
+        med.timingPhase === TIMING_PHASES.BEFORE_FOOD
+          ? `<span class="badge-before-food">Before Food</span>`
+          : "";
       const row = document.createElement("div");
-      row.className = "meal-med-row";
+      row.className = "med-compact-row";
       row.innerHTML = `
-        <div style="display:flex; justify-content:space-between; align-items:start; gap:10px; flex-wrap:wrap;">
-          <div style="min-width:0; flex:1;">
-            <div class="card-title">${escapeHtml(med.name)}</div>
-            <div>${escapeHtml(med.type)} · <strong>${escapeHtml(med.dose)}</strong></div>
-            <div class="muted">Time: ${escapeHtml(slotTimes)}</div>
-          </div>
-          ${isCaregiver ? `<button class="btn btn-danger btn-sm" type="button">${escapeHtml(t("deleteBtn"))}</button>` : ""}
+        <div class="med-compact-info">
+          <div class="med-compact-name"><span>${escapeHtml(med.name)}</span>${bfTag}</div>
+          <div class="med-compact-meta">${escapeHtml(med.type)} · <strong>${escapeHtml(med.dose)}</strong> · ${escapeHtml(slotTimes)}</div>
         </div>
+        ${isCaregiver ? `<button class="btn btn-danger btn-sm" type="button">${escapeHtml(t("deleteBtn"))}</button>` : ""}
       `;
       const delBtn = row.querySelector("button");
       if (delBtn) {
@@ -822,6 +937,7 @@ async function handleMedSubmit(e) {
   const name = document.getElementById("med-name").value.trim();
   const type = document.getElementById("med-type").value;
   const dose = document.getElementById("med-dose").value.trim();
+  const timingPhase = document.getElementById("med-timing-phase")?.value || TIMING_PHASES.WITH_MEAL;
   const selectedMeals = getSelectedMealCheckboxes();
   if (!name || !dose) return;
   if (!selectedMeals.length) {
@@ -833,7 +949,11 @@ async function handleMedSubmit(e) {
     const val =
       document.getElementById(`med-time-${mealKey}`)?.value ||
       getDefaultTimeForMeal(mealKey, appSettings?.mealTimes);
-    return { meal: mealKey, time: val };
+    return {
+      meal: mealKey,
+      time: val,
+      timingPhase: mealKey === "bedtime" && timingPhase === TIMING_PHASES.WITH_MEAL ? TIMING_PHASES.BEDTIME : timingPhase
+    };
   });
 
   await putItem("medicines", {
@@ -841,6 +961,7 @@ async function handleMedSubmit(e) {
     name,
     type,
     dose,
+    timingPhase,
     slots,
     timesPerDay: slots.length,
     times: slots.map((s) => s.time)
@@ -891,10 +1012,12 @@ async function importMedicinesFromJson(replaceAll = false) {
   }
 }
 
-// ---- Screen 5: History ----
+// ---- Screen 5: History (Mobile-First KPI Strip + Expandable Day Timeline) ----
 async function renderHistoryScreen() {
   document.getElementById("btn-hist-7").classList.toggle("active", historyDaysRange === 7);
+  document.getElementById("btn-hist-15").classList.toggle("active", historyDaysRange === 15);
   document.getElementById("btn-hist-30").classList.toggle("active", historyDaysRange === 30);
+  document.getElementById("btn-hist-all").classList.toggle("active", historyDaysRange === "all");
 
   const [allSugar, allFood, allMeds, allMedLogs] = await Promise.all([
     getAll("sugarLogs"),
@@ -903,14 +1026,46 @@ async function renderHistoryScreen() {
     getAll("medicineLogs")
   ]);
 
-  const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - (historyDaysRange - 1));
-  const cutoffKey = getLocalDateKey(cutoff);
+  const startDate = appSettings.trackingStartDate || "2026-12-12";
+  let cutoffKey = startDate;
+  if (historyDaysRange !== "all") {
+    const rolling = getDaysAgoKey(Number(historyDaysRange) - 1);
+    cutoffKey = rolling > startDate ? rolling : startDate;
+  }
 
   const recentSugar = allSugar.filter((s) => s.dateKey >= cutoffKey);
+
+  // Compute 3-Tile KPI Strip
+  const vals = recentSugar.map((s) => Number(s.value)).filter((n) => !Number.isNaN(n));
+  const ranges = appSettings.ranges;
+  const hasAnyRange =
+    ranges && (ranges.redLow !== null || ranges.greenMin !== null || ranges.greenMax !== null || ranges.redHigh !== null);
+
+  const avgEl = document.getElementById("kpi-avg-val");
+  const tirEl = document.getElementById("kpi-tir-val");
+  const mmEl = document.getElementById("kpi-minmax-val");
+
+  if (vals.length) {
+    const avg = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    avgEl.textContent = `${avg}`;
+    mmEl.textContent = `${min}–${max}`;
+    if (hasAnyRange) {
+      const inCnt = vals.filter((v) => evaluateSugarStatus(v, ranges) === "green").length;
+      tirEl.textContent = `${Math.round((inCnt / vals.length) * 100)}%`;
+    } else {
+      tirEl.textContent = "--";
+    }
+  } else {
+    avgEl.textContent = "--";
+    tirEl.textContent = "--";
+    mmEl.textContent = "--";
+  }
+
   const chartEl = document.getElementById("history-chart");
   chartEl.innerHTML = recentSugar.length
-    ? renderSugarChartSvg(recentSugar, appSettings.ranges)
+    ? renderSugarChartSvg(recentSugar, ranges)
     : `<div class="muted" style="padding:12px;">${escapeHtml(t("noHistoryData"))}</div>`;
 
   const daySet = new Set([
@@ -927,159 +1082,167 @@ async function renderHistoryScreen() {
     return;
   }
 
+  const slotShort = [
+    { key: "fasting", short: "F" },
+    { key: "afterBreakfast", short: "AB" },
+    { key: "afterLunchDinner", short: "AL" },
+    { key: "bedtime", short: "BT" }
+  ];
+
   for (const dk of days) {
     const daySugar = recentSugar.filter((s) => s.dateKey === dk);
     const dayFood = allFood.filter((f) => f.dateKey === dk);
-    const dayMeds = allMedLogs.filter((m) => m.dateKey === dk && m.status !== "skipped" && m.status !== "missed");
+    const dayMeds = allMedLogs.filter((m) => m.dateKey === dk && m.status === "taken");
+    const isExpanded = expandedHistoryDays.has(dk);
+
+    const dayVals = daySugar.map((s) => Number(s.value)).filter((n) => !Number.isNaN(n));
+    const dayAvg = dayVals.length ? Math.round(dayVals.reduce((a, b) => a + b, 0) / dayVals.length) : "--";
+
+    const pillsHtml = slotShort
+      .map(({ key, short }) => {
+        const entry = daySugar
+          .filter((s) => s.slot === key)
+          .sort((a, b) => (b.dateTime || "").localeCompare(a.dateTime || ""))[0];
+        if (!entry) return `<span class="sugar-mini-pill">${short} --</span>`;
+        const st = evaluateSugarStatus(Number(entry.value), ranges);
+        const cls = st !== "neutral" ? `status-${st}` : "";
+        return `<span class="sugar-mini-pill ${cls}">${short} ${escapeHtml(entry.value)}</span>`;
+      })
+      .join("");
+
+    const foodHtml = dayFood.length
+      ? dayFood.map((f) => `${escapeHtml(f.mealType)}: ${escapeHtml(f.status === "skipped" ? "Skipped" : f.description)}`).join("; ")
+      : "None logged";
+    const medsHtml = dayMeds.length
+      ? dayMeds
+          .map((ml) => {
+            const m = allMeds.find((x) => x.id === ml.medicineId);
+            return `${escapeHtml(m ? m.name : "Medicine")} (${escapeHtml(formatTime12h(ml.takenAt))})`;
+          })
+          .join(", ")
+      : "None logged";
 
     const card = document.createElement("div");
-    card.className = "card";
-    const sugarHtml = daySugar
-      .map((s) => {
-        const st = evaluateSugarStatus(Number(s.value), appSettings.ranges);
-        const color = st === "red" ? "#b91c1c" : st === "yellow" ? "#a16207" : st === "green" ? "#15803d" : "var(--text)";
-        return `<span style="color:${color}; font-weight:800;">${escapeHtml(s.slot)}: ${escapeHtml(s.value)}</span>`;
-      })
-      .join(" · ");
-
-    const foodHtml = dayFood
-      .map((f) => `${escapeHtml(f.mealType)}: ${escapeHtml(f.status === "skipped" ? "Skipped" : f.description)}`)
-      .join("; ");
-    const medsHtml = dayMeds
-      .map((ml) => {
-        const m = allMeds.find((x) => x.id === ml.medicineId);
-        return `${escapeHtml(m ? m.name : "Medicine")} (${escapeHtml(ml.takenAt)})`;
-      })
-      .join(", ");
-
+    card.className = "hist-day-card";
     card.innerHTML = `
-      <div class="card-title">${escapeHtml(formatReadableDate(dk))}</div>
-      <div style="margin-bottom:6px;"><strong>Sugar:</strong> ${sugarHtml || "None"}</div>
-      <div style="margin-bottom:6px;"><strong>Meals:</strong> ${foodHtml || "None"}</div>
-      <div><strong>Medicines taken:</strong> ${medsHtml || "None"}</div>
+      <button class="hist-day-header" type="button" aria-expanded="${isExpanded}">
+        <div class="hist-day-top">
+          <span>${escapeHtml(formatHistoryDayLabel(dk))} · Avg ${dayAvg}</span>
+          <span aria-hidden="true">${isExpanded ? "▴" : "▾"}</span>
+        </div>
+        <div class="hist-sugar-pills">${pillsHtml}</div>
+      </button>
+      <div class="hist-day-details ${isExpanded ? "" : "hidden"}">
+        <div><strong>Meals:</strong> ${foodHtml}</div>
+        <div><strong>Medicines taken:</strong> ${medsHtml}</div>
+        <button class="btn btn-secondary btn-sm btn-share-day" type="button" style="margin-top:4px;">Share This Day's Report</button>
+      </div>
     `;
+
+    card.querySelector(".hist-day-header").addEventListener("click", () => {
+      if (expandedHistoryDays.has(dk)) expandedHistoryDays.delete(dk);
+      else expandedHistoryDays.add(dk);
+      renderHistoryScreen();
+    });
+
+    card.querySelector(".btn-share-day").addEventListener("click", () => {
+      reportMode = "daily";
+      document.getElementById("report-date").value = dk;
+      showScreen("report");
+    });
+
     daysEl.appendChild(card);
   }
 }
 
-// ---- Screen 6: Reports (Daily + Weekly) ----
+// ---- Screen 6: Reports (Daily / 7 Days / 15 Days / 1 Month) ----
 async function buildReportForDate(dateKey) {
-  const [sugarLogs, foodLogs, medicines, medLogs] = await Promise.all([
+  const [rawSugarLogs, rawFoodLogs] = await Promise.all([
     getByDate("sugarLogs", dateKey),
-    getByDate("foodLogs", dateKey),
-    getAll("medicines"),
-    getByDate("medicineLogs", dateKey)
+    getByDate("foodLogs", dateKey)
   ]);
 
+  // Strictly filter to only the selected dateKey so days never mix
+  const sugarLogs = rawSugarLogs.filter((s) => s.dateKey === dateKey);
+  const foodLogs = rawFoodLogs.filter((f) => f.dateKey === dateKey);
+
   const sugarBySlot = {};
-  const notes = [];
   for (const s of sugarLogs) {
     sugarBySlot[s.slot] = s;
-    if (s.note) notes.push(`${s.slot}: ${s.note}`);
-  }
-
-  const takenMeds = [];
-  const missedMeds = [];
-  const todayKey = getLocalDateKey();
-  const now = new Date();
-  const nowMins = now.getHours() * 60 + now.getMinutes();
-
-  for (const med of medicines) {
-    (med.times || []).forEach((timeStr, idx) => {
-      const log = medLogs.find((l) => l.medicineId === med.id && l.doseIndex === idx);
-      if (log && log.status === "taken") {
-        takenMeds.push(`${med.name} ${med.dose} (${log.takenAt})`);
-      } else if (log && (log.status === "missed" || log.status === "skipped")) {
-        missedMeds.push(`${med.name} ${med.dose} (${timeStr})`);
-      } else if (!log) {
-        const [hh, mm] = (timeStr || "00:00").split(":").map(Number);
-        const schedMins = hh * 60 + mm;
-        if (dateKey < todayKey || (dateKey === todayKey && nowMins > schedMins + 60)) {
-          missedMeds.push(`${med.name} ${med.dose} (${timeStr})`);
-        }
-      }
-    });
   }
 
   return buildDailyReportText({
     dateKey,
     patientName: appSettings.patientName,
     sugarBySlot,
-    meals: foodLogs,
-    takenMeds,
-    missedMeds,
-    notes
+    meals: foodLogs
   });
 }
 
-async function buildWeeklySummary() {
-  const end = new Date();
-  const start = new Date();
-  start.setDate(end.getDate() - 6);
-  const startKey = getLocalDateKey(start);
-  const endKey = getLocalDateKey(end);
+async function buildPeriodReport(daysCount) {
+  const endKey = getLocalDateKey();
+  const startSetting = appSettings.trackingStartDate || "2026-12-12";
+  const rollingStart = getDaysAgoKey(daysCount - 1);
+  const startKey = rollingStart > startSetting ? rollingStart : startSetting;
 
-  const [allSugar, allMeds, allMedLogs] = await Promise.all([
-    getAll("sugarLogs"),
-    getAll("medicines"),
-    getAll("medicineLogs")
-  ]);
-
-  const recentSugar = allSugar.filter((s) => s.dateKey >= startKey && s.dateKey <= endKey);
-  const recentMedLogs = allMedLogs.filter((m) => m.dateKey >= startKey && m.dateKey <= endKey);
-  const takenCount = recentMedLogs.filter((m) => m.status === "taken").length;
-  const explicitMissed = recentMedLogs.filter((m) => m.status === "missed" || m.status === "skipped").length;
-
-  let expectedDoses = 0;
-  for (const med of allMeds) {
-    expectedDoses += (med.times || []).length * 7;
-  }
-  const missedCount = Math.max(explicitMissed, expectedDoses - takenCount);
+  const allSugar = await getAll("sugarLogs");
+  const periodSugars = allSugar.filter((s) => s.dateKey >= startKey && s.dateKey <= endKey);
+  const vals = periodSugars.map((s) => Number(s.value)).filter((n) => !Number.isNaN(n));
+  const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
 
   return {
     dateKey: endKey,
-    text: buildWeeklyReportText({
+    avg,
+    text: buildPeriodReportText({
+      daysCount,
       startDateKey: startKey,
       endDateKey: endKey,
       patientName: appSettings.patientName,
-      sugarReadings: recentSugar,
-      takenCount,
-      missedCount
+      sugarReadings: periodSugars,
+      ranges: appSettings.ranges
     })
   };
 }
 
 async function renderReportScreen() {
   document.getElementById("btn-rep-daily").classList.toggle("active", reportMode === "daily");
-  document.getElementById("btn-rep-weekly").classList.toggle("active", reportMode === "weekly");
-  document.getElementById("report-date-group").classList.toggle("hidden", reportMode === "weekly");
+  document.getElementById("btn-rep-7d").classList.toggle("active", reportMode === "7d");
+  document.getElementById("btn-rep-15d").classList.toggle("active", reportMode === "15d");
+  document.getElementById("btn-rep-30d").classList.toggle("active", reportMode === "30d");
+  document.getElementById("report-date-group").classList.toggle("hidden", reportMode !== "daily");
 
   let text = "";
   let dateKey = getLocalDateKey();
   let gaugeAvg = null;
   let gaugeLabel = "Average";
 
+  const dateHeaderEl = document.getElementById("report-selected-date-label");
+  const emptyWarnEl = document.getElementById("report-empty-warn");
+
   if (reportMode === "daily") {
     const dateInput = document.getElementById("report-date");
     if (!dateInput.value) dateInput.value = dateKey;
     dateKey = dateInput.value;
     text = await buildReportForDate(dateKey);
-    const daySugars = await getByDate("sugarLogs", dateKey);
+    const daySugars = (await getByDate("sugarLogs", dateKey)).filter((x) => x.dateKey === dateKey);
+    dateHeaderEl.textContent = `Showing report for: ${formatReadableDate(dateKey)}`;
     if (daySugars.length) {
       gaugeAvg = daySugars.reduce((s, x) => s + Number(x.value || 0), 0) / daySugars.length;
       gaugeLabel = "Daily Avg";
+      emptyWarnEl.classList.add("hidden");
+    } else {
+      emptyWarnEl.textContent = `No sugar readings logged for ${formatReadableDate(dateKey)}.`;
+      emptyWarnEl.classList.remove("hidden");
     }
   } else {
-    const weekly = await buildWeeklySummary();
-    dateKey = weekly.dateKey;
-    text = weekly.text;
-    const allSugars = await getAll("sugarLogs");
-    const cutoff = getDaysAgoKey(6);
-    const weekSugars = allSugars.filter((l) => l.dateKey >= cutoff);
-    if (weekSugars.length) {
-      gaugeAvg = weekSugars.reduce((s, x) => s + Number(x.value || 0), 0) / weekSugars.length;
-      gaugeLabel = "7-Day Avg";
-    }
+    const daysCount = reportMode === "30d" ? 30 : reportMode === "15d" ? 15 : 7;
+    const period = await buildPeriodReport(daysCount);
+    dateKey = period.dateKey;
+    text = period.text;
+    gaugeAvg = period.avg;
+    gaugeLabel = daysCount === 30 ? "1-Month Avg" : `${daysCount}-Day Avg`;
+    dateHeaderEl.textContent = daysCount === 30 ? "1-Month Summary" : `${daysCount}-Day Summary`;
+    emptyWarnEl.classList.add("hidden");
   }
 
   document.getElementById("report-gauge").innerHTML = renderSugarGaugeSvg(gaugeAvg, appSettings.ranges, gaugeLabel);
@@ -1125,6 +1288,8 @@ function renderSettingsScreen() {
   document.getElementById("set-email").value = appSettings.hospitalEmail || "";
   document.getElementById("set-caregiver").checked = Boolean(appSettings.caregiverMode);
   document.getElementById("set-alarm-sound").checked = Boolean(appSettings.alarmSound);
+  const startInp = document.getElementById("set-tracking-start");
+  if (startInp) startInp.value = appSettings.trackingStartDate || "2026-12-12";
 
   const langSel = document.getElementById("set-language");
   langSel.innerHTML = AVAILABLE_LANGUAGES.map(
@@ -1251,6 +1416,7 @@ async function handleSettingsSubmit(e) {
       Dinner: document.getElementById("meal-time-dinner").value || "20:00"
     },
     postMealGapMinutes: Math.max(30, Number(document.getElementById("post-meal-gap").value) || 120),
+    trackingStartDate: document.getElementById("set-tracking-start")?.value || appSettings.trackingStartDate || "2026-12-12",
     sugarReminderTimes: {
       fasting: document.getElementById("rem-fasting").value,
       afterBreakfast: document.getElementById("rem-breakfast").value,
@@ -1353,9 +1519,13 @@ async function openMealMedsModal(mealKey, dateKey) {
         <div>${item.state === "taken" ? `<span class="badge badge-taken">✓ Taken at ${escapeHtml(item.log.takenAt)}</span>` : `<span class="badge badge-missed">✕ Missed</span>`}</div>
       `;
     } else {
+      const bfTag =
+        item.timingPhase === TIMING_PHASES.BEFORE_FOOD
+          ? `<span class="badge-before-food">Before Food</span>`
+          : "";
       row.innerHTML = `
-        <div class="card-title">${escapeHtml(item.med.name)}</div>
-        <div class="muted">${escapeHtml(item.med.dose)} · ${escapeHtml(item.med.type)}</div>
+        <div class="card-title">${escapeHtml(item.med.name)} ${bfTag}</div>
+        <div class="muted">${escapeHtml(item.med.dose)} · ${escapeHtml(item.med.type)} · ${escapeHtml(formatTime12h(item.timeStr))}</div>
         <div class="meal-med-actions">
           <button class="btn btn-success btn-mm-taken" type="button">✓ Taken</button>
           <button class="btn btn-missed-outline btn-mm-missed" type="button">✕ Missed</button>
@@ -1405,6 +1575,7 @@ async function checkReminders() {
 
   const now = new Date();
   const dateKey = getLocalDateKey(now);
+  document.getElementById("daily-report-reminder")?.classList.toggle("hidden", !shouldShowDailyReportReminder(now, dateKey));
   const [sugarLogs, medicines, medLogs, mealPrompts] = await Promise.all([
     getByDate("sugarLogs", dateKey),
     getAll("medicines"),
@@ -1412,10 +1583,39 @@ async function checkReminders() {
     getByDate("mealPrompts", dateKey)
   ]);
 
-  // 1. Meal-categorized Medicines check (Breakfast / Lunch / Dinner / Bedtime, with 15-min escalation)
+  // 1A. Separate earlier reminder for "before_food" tablets (taken BEFORE eating & BEFORE insulin)
   const mealGroups = groupDosesByMeal(medicines, medLogs, now, appSettings.mealTimes);
   for (const cat of MEAL_CATEGORIES) {
-    const dueItems = mealGroups[cat.key].filter((it) => !it.log);
+    const beforeFoodDue = mealGroups[cat.key].filter(
+      (it) => !it.log && it.timingPhase === TIMING_PHASES.BEFORE_FOOD
+    );
+    for (const item of beforeFoodDue) {
+      const remId = `med_bf_${item.med.id}_${item.doseIndex}_${dateKey}`;
+      const evalRes = evaluateEscalationReminder(remId, item.timeStr, now, dateKey);
+      if (evalRes) {
+        recordEscalationFired(remId, dateKey, evalRes.phase, now.getTime());
+        triggerReminderModal({
+          id: remId,
+          kind: "medicine",
+          title: evalRes.isEscalation
+            ? `⏰ Before Food (2nd notice)`
+            : `⏰ Before Food (${cat.label})`,
+          body: `${item.med.name} (${item.med.dose}): Before-food tablet due before eating & before insulin — Taken?`,
+          dateKey,
+          med: item.med,
+          doseIndex: item.doseIndex,
+          scheduledTime: item.timeStr
+        });
+        return;
+      }
+    }
+  }
+
+  // 1B. Meal-categorized Medicines & Insulin check (with_meal / bedtime, with 15-min escalation)
+  for (const cat of MEAL_CATEGORIES) {
+    const dueItems = mealGroups[cat.key].filter(
+      (it) => !it.log && it.timingPhase !== TIMING_PHASES.BEFORE_FOOD
+    );
     if (!dueItems.length) continue;
 
     let triggeredItem = null;
@@ -1628,7 +1828,7 @@ async function init() {
     showScreen("report");
   });
 
-  // Top Banners
+  // Top Banners & Expandable Due Pill & Milestone & 5 PM Daily Report Reminder
   document.getElementById("update-banner").addEventListener("click", () => {
     if (swUpdater && swUpdater.applyUpdate()) {
       showToast("Updating app...");
@@ -1636,8 +1836,35 @@ async function init() {
       window.location.reload();
     }
   });
-  document.getElementById("btn-due-banner-go").addEventListener("click", () => showScreen("home"));
+  document.getElementById("btn-due-pill-toggle").addEventListener("click", () => {
+    duePillExpanded = !duePillExpanded;
+    refreshDueNowBanner();
+  });
   document.getElementById("btn-backup-banner-go").addEventListener("click", () => showScreen("settings"));
+
+  document.getElementById("milestone-banner").addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    if (btn.dataset.key) dismissMilestone(btn.dataset.key);
+    reportMode = btn.dataset.mode || "7d";
+    showScreen("report");
+  });
+  document.getElementById("btn-dr-yes-sent").addEventListener("click", () => {
+    dismissDailyReportReminder(getLocalDateKey());
+    document.getElementById("daily-report-reminder").classList.add("hidden");
+    showToast("Great! Today's report marked sent.");
+  });
+  document.getElementById("btn-dr-send-now").addEventListener("click", () => {
+    dismissDailyReportReminder(getLocalDateKey());
+    document.getElementById("daily-report-reminder").classList.add("hidden");
+    reportMode = "daily";
+    document.getElementById("report-date").value = getLocalDateKey();
+    showScreen("report");
+  });
+  document.getElementById("btn-dr-snooze").addEventListener("click", () => {
+    snoozeDailyReportReminder(30);
+    document.getElementById("daily-report-reminder").classList.add("hidden");
+    showToast("We will remind you again in 30 minutes.");
+  });
 
   // Sugar form
   document.getElementById("sugar-form").addEventListener("submit", handleSugarSubmit);
@@ -1684,23 +1911,39 @@ async function init() {
   document.getElementById("btn-meds-json-add").addEventListener("click", () => importMedicinesFromJson(false));
   document.getElementById("btn-meds-json-replace").addEventListener("click", () => importMedicinesFromJson(true));
 
-  // History toggles
+  // History toggles (7D / 15D / 30D / All)
   document.getElementById("btn-hist-7").addEventListener("click", () => {
     historyDaysRange = 7;
+    renderHistoryScreen();
+  });
+  document.getElementById("btn-hist-15").addEventListener("click", () => {
+    historyDaysRange = 15;
     renderHistoryScreen();
   });
   document.getElementById("btn-hist-30").addEventListener("click", () => {
     historyDaysRange = 30;
     renderHistoryScreen();
   });
+  document.getElementById("btn-hist-all").addEventListener("click", () => {
+    historyDaysRange = "all";
+    renderHistoryScreen();
+  });
 
-  // Report toggles & actions
+  // Report toggles & actions (Daily / 7 Days / 15 Days / 1 Month)
   document.getElementById("btn-rep-daily").addEventListener("click", () => {
     reportMode = "daily";
     renderReportScreen();
   });
-  document.getElementById("btn-rep-weekly").addEventListener("click", () => {
-    reportMode = "weekly";
+  document.getElementById("btn-rep-7d").addEventListener("click", () => {
+    reportMode = "7d";
+    renderReportScreen();
+  });
+  document.getElementById("btn-rep-15d").addEventListener("click", () => {
+    reportMode = "15d";
+    renderReportScreen();
+  });
+  document.getElementById("btn-rep-30d").addEventListener("click", () => {
+    reportMode = "30d";
     renderReportScreen();
   });
   document.getElementById("report-date").addEventListener("change", renderReportScreen);
@@ -1722,12 +1965,19 @@ async function init() {
   document.getElementById("btn-download-pdf").addEventListener("click", () => {
     const dateKey = document.getElementById("report-date").value || getLocalDateKey();
     const text = document.getElementById("report-preview").textContent;
-    const title = reportMode === "weekly" ? "Weekly Sugar Summary" : `Daily Sugar Report - ${formatReadableDate(dateKey)}`;
+    const title =
+      reportMode === "30d"
+        ? "1-Month Sugar Report"
+        : reportMode === "15d"
+        ? "15-Day Sugar Report"
+        : reportMode === "7d"
+        ? "7-Day Sugar Report"
+        : `Daily Sugar Report - ${formatReadableDate(dateKey)}`;
     const blob = generateReportPdfBlob(title, text);
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = reportMode === "weekly" ? `weekly-sugar-report-${dateKey}.pdf` : `health-report-${dateKey}.pdf`;
+    a.download = reportMode === "daily" ? `health-report-${dateKey}.pdf` : `sugar-report-${reportMode}-${dateKey}.pdf`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });

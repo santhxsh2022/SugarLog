@@ -36,6 +36,7 @@ export const DEFAULT_SETTINGS = {
     Dinner: "20:00"
   },
   postMealGapMinutes: 120,
+  trackingStartDate: "2026-12-12",
   adminPinHash: null,
   lastBackupAt: null,
   lastBackupReminderAt: null
@@ -68,7 +69,11 @@ export function migrateSettings(saved) {
     postMealGapMinutes:
       typeof saved.postMealGapMinutes === "number" && saved.postMealGapMinutes > 0
         ? saved.postMealGapMinutes
-        : DEFAULT_SETTINGS.postMealGapMinutes
+        : DEFAULT_SETTINGS.postMealGapMinutes,
+    trackingStartDate:
+      typeof saved.trackingStartDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(saved.trackingStartDate)
+        ? saved.trackingStartDate
+        : DEFAULT_SETTINGS.trackingStartDate
   };
 }
 
